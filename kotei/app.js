@@ -85,6 +85,7 @@ const ICONS = {
   user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6"/>',
   globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>',
+  help:'<circle cx="12" cy="12" r="9"/><path d="M9.2 9.3a2.9 2.9 0 0 1 5.6.9c0 1.9-2.8 2.5-2.8 4.1M12 17.6h.01"/>',
   info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
   alert:'<path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5M12 17.5h.01"/>',
   shield:'<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
@@ -2060,12 +2061,34 @@ function loadingScreen(){
       h("button", { class:"btn primary", onclick: () => location.reload() }, icon("refresh"), t("retry"))) : null);
 }
 
+/* link to the 使い方ガイド, with a first-time tip that stays until「今後表示しない」is pressed */
+const GUIDE_URL = "guide/index.html";
+let guideTipClosed = false;   // × only hides it until the next visit
+function guideEntry(){
+  const wrap = h("div", { class:"guide-wrap" });
+  let tip = null;
+  const hide = forever => { guideTipClosed = true; if (forever) ls.set("kt-guide-tip", "off"); tip?.remove(); };
+  const link = (cls, ...kids) => h("a", { class: cls, href: GUIDE_URL, target:"_blank", rel:"noopener", onclick: () => hide(false) }, ...kids);
+  wrap.append(link("btn ghost guide-btn", icon("help"), h("span", { text: t("guideBtn") })));
+  if (!guideTipClosed && ls.get("kt-guide-tip") !== "off"){
+    tip = h("div", { class:"guide-tip", role:"note" },
+      h("button", { class:"gt-x", "aria-label": t("close"), onclick: () => hide(false) }, icon("x", "sm")),
+      h("b", { text: t("guideTipTitle") }),
+      h("p", { text: t("guideTipText") }),
+      h("div", { class:"gt-row" },
+        link("btn sm primary", t("guideOpen")),
+        h("button", { class:"gt-never", onclick: () => hide(true) }, t("guideNever"))));
+    wrap.append(tip);
+  }
+  return wrap;
+}
+
 /* phone: title, sync state and one small menu */
 function phoneBar(){
   const proj = S.D.project || {};
   return h("header", { class:"appbar" },
     h("div", { class:"brand" }, coLogo(), h("div", { class:"brand-t" }, h("b", { text: proj.name || t("appName") }))),
-    h("div", { class:"ab-right" }, syncPill(),
+    h("div", { class:"ab-right" }, syncPill(), guideEntry(),
       h("div", { class:"menu-wrap" }, h("button", { class:"icon-btn", title: t("more"), "aria-label": t("more"), onclick: e => toggleMenu(e, [
         { label: t("notesShow"), checked: S.showNotes, on: () => setShowNotes(!S.showNotes) },
         { sep:true },
@@ -2089,6 +2112,7 @@ function appBar(){
       canEdit() ? h("div", { class:"hist" },
         h("button", { class:"icon-btn hist-undo", title: t("undo") + " (⌘/Ctrl+Z)", "aria-label": t("undo"), disabled: !H.undo.length || null, onclick: undo }, icon("undo")),
         h("button", { class:"icon-btn hist-redo", title: t("redo") + " (⌘/Ctrl+Shift+Z)", "aria-label": t("redo"), disabled: !H.redo.length || null, onclick: redo }, icon("redo"))) : null,
+      guideEntry(),
       h("div", { class:"tgls hide-xs" }, notesToggle(), readToggle()),
       bkBadge(),
       syncPill(),
