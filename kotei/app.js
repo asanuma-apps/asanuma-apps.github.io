@@ -15,11 +15,12 @@
      ktevents/{id}      {start, end, name, color}
      ktduty/{id}        {start, end, person, vendor, hazards:[3], measures:[3]}
      ktmonths/{YYYY-MM} {goals:[3], wire, note}                 (月間目標・点検色)
-     ktnotes/{id}       {date, fx, area, ly, text, color}       (批注: sticky note pinned to a day + row)   */
+     ktnotes/{id}       {date, fx, area, ly, text, color}       (批注: sticky note pinned to a day + row)
+     ktmarks/{id}       {color, text, cells:{"area|day":true}}   (セルの色分け: one doc per meaning)   */
 const VERSION = "1.0.0";
 const I18N = window.KT_I18N;
 const LOCALE = { ja:"ja-JP", zh:"zh-CN", en:"en-US" };
-const COL = { areas:"ktareas", vendors:"ktvendors", trades:"kttrades", tasks:"kttasks", events:"ktevents", duty:"ktduty", months:"ktmonths", config:"ktconfig", notes:"ktnotes" };
+const COL = { areas:"ktareas", vendors:"ktvendors", trades:"kttrades", tasks:"kttasks", events:"ktevents", duty:"ktduty", months:"ktmonths", config:"ktconfig", notes:"ktnotes", marks:"ktmarks" };
 const PALETTE = ["#0aa3e0","#7b3fa0","#2fae4e","#f5b800","#c58ce8","#e8590c","#d7262b","#1f4e9c","#00a8b0","#8d6e63","#ec4899","#1f2328"];
 const STYLES = ["line","dashed","dotted","double"];          // 作業の線種（色は業者で決まる）
 const STYLES_ALL = ["line","dashed","dotted","double","bar","outline","hatch"];
@@ -168,7 +169,7 @@ const S = {
   flt: (() => { try { const f = JSON.parse(ls.get("kt-flt", "{}")); return { vendors:new Set(f.vendors||[]), trades:new Set(f.trades||[]), areas:new Set(f.areas||[]), q:f.q||"", mode:f.mode||"dim" }; } catch { return { vendors:new Set(), trades:new Set(), areas:new Set(), q:"", mode:"dim" }; } })(),
   showFilter: false,
   auth: null,
-  D: { areas:new Map(), vendors:new Map(), trades:new Map(), tasks:new Map(), events:new Map(), duty:new Map(), months:new Map(), notes:new Map(),
+  D: { areas:new Map(), vendors:new Map(), trades:new Map(), tasks:new Map(), events:new Map(), duty:new Map(), months:new Map(), notes:new Map(), marks:new Map(),
        project:null, team:null, security:null, holidays:null, near:null },
   got: {}, loaded: false,
   sync: "connecting", pending: 0,
@@ -179,6 +180,7 @@ const S = {
   showNotes: ls.get("kt-notes", "1") === "1",                       // 批注の表示（端末ごと）
   read: false,                                                       // 閲覧モード（編集できる人も一時的に閲覧専用・手のひらで移動）
   placing: null,                                                     // 批注を置く場所を選択中
+  paint: null,                                                       // 色を付けるセルを選択中 (mark id)
 };
 const saveFlt = () => ls.set("kt-flt", JSON.stringify({ vendors:[...S.flt.vendors], trades:[...S.flt.trades], areas:[...S.flt.areas], q:S.flt.q, mode:S.flt.mode }));
 const t = (k, vars) => { let s = (I18N[S.lang][k] ?? I18N.ja[k] ?? k); if (vars) for (const [a,b] of Object.entries(vars)) s = s.split("{"+a+"}").join(b); return s; };
@@ -197,7 +199,9 @@ function relTime(ts){
 /* ---------- roles ---------- */
 const members = () => S.D.team?.members || [];
 const memberById = id => members().find(m => m.id === id);
-const hasEdit = () => !!S.auth && S.portal == null && store?.mode !== "readonly";
+/* phones are for reading only: no editing, a reduced screen */
+const isPhone = () => matchMedia("(max-width:680px), (pointer:coarse) and (max-height:500px)").matches;
+const hasEdit = () => !!S.auth && S.portal == null && store?.mode !== "readonly" && !isPhone();
 const canEdit = () => hasEdit() && !S.read;
 const isAdmin = () => canEdit() && memberById(S.auth.mid)?.role === "admin";
 const meName = () => memberById(S.auth?.mid)?.name || S.auth?.name || "";
@@ -694,7 +698,7 @@ function bkParse(text){
 function bkCounts(docs){
   const n = {};
   for (const p of Object.keys(docs)){ const k = KEY_OF[p.split("/")[0]]; if (k) n[k] = (n[k] || 0) + 1; }
-  return ["tasks","areas","vendors","trades","events","duty","notes"].filter(k => n[k]).map(k => `${t("cnt_" + k)} ${n[k]}`).join(" · ");
+  return ["tasks","areas","vendors","trades","events","duty","notes","marks"].filter(k => n[k]).map(k => `${t("cnt_" + k)} ${n[k]}`).join(" · ");
 }
 async function bkRestore(b, label){
   if (!isAdmin()){ toast(t("readOnlyMsg"), true); return; }
@@ -886,8 +890,9 @@ function styleOf(tk, mode = S.barMode){
     cap: tk.cap || tr.cap || "dot", textColor: contrastText(color),
   };
 }
-function fltActive(){ const f = S.flt; return f.vendors.size + f.trades.size + f.areas.size + (f.q ? 1 : 0); }
+function fltActive(){ if (isPhone()) return 0; const f = S.flt; return f.vendors.size + f.trades.size + f.areas.size + (f.q ? 1 : 0); }
 function matchTask(tk){
+  if (isPhone()) return true;   // phones have no filter controls: always show everything
   const f = S.flt;
   if (f.vendors.size && !f.vendors.has(tk.vendor || "_none")) return false;
   if (f.trades.size && !f.trades.has(tk.trade || "_none")) return false;
@@ -899,7 +904,7 @@ function matchTask(tk){
   return true;
 }
 function rowVisible(r){
-  const f = S.flt; if (!f.areas.size) return true;
+  const f = S.flt; if (!f.areas.size || isPhone()) return true;
   return f.areas.has(r.area.id) || f.areas.has(r.group.id);
 }
 /* opts: {filter:true, hideMode} → [{group, area, lanes, items:[{tk, lane, s, e, clipL, clipR, dim}]}] */
@@ -1048,7 +1053,7 @@ function chartAnchor(){
 function renderChart(host, opts = {}){
   const narrow = innerWidth < 680;
   const sec = opts.vendor ? { remarks:false, near:false, events:true, duty:false } : sections();
-  LG = narrow ? 30 : 44; LA = narrow ? 62 : 92; RM = sec.remarks ? (narrow ? 120 : 168) : 0;
+  LG = narrow ? 30 : 44; LA = narrow ? 62 : 92; RM = sec.remarks && !isPhone() ? (narrow ? 120 : 168) : 0;
   const period = viewDays(), days = windowDays(), n = days.length;
   const idx = new Map(days.map((d, i) => [d, i]));
   let wrap = host.querySelector(".chart-wrap");
@@ -1105,6 +1110,7 @@ function renderChart(host, opts = {}){
       h("span", { text: opts.vendor ? t("noTasksPeriod") : S.D.areas.size ? t("noRowsFilter") : t("noAreas") }),
       !opts.vendor && !S.D.areas.size && canEdit() ? h("button", { class:"btn sm primary", onclick: () => openSettings("areas") }, icon("plus"), t("addArea")) : null)));
   }
+  const cells = markCells();
   let gi = 0;
   while (gi < rows.length){
     const g = rows[gi].group; const grows = [];
@@ -1112,7 +1118,7 @@ function renderChart(host, opts = {}){
     const single = grows.length === 1 && grows[0].area.id === g.id;
     body.append(h("div", { class:"grp" },
       h("div", { class:"grp-lab" + (single ? " single" : ""), title: g.name }, h("span", { text: single ? "" : g.name })),
-      h("div", { class:"grp-rows" }, grows.map(r => rowEl(r, dw, laneH, idx, single)))));
+      h("div", { class:"grp-rows" }, grows.map(r => rowEl(r, dw, laneH, idx, single, markEls(r.area.id, dw, days, cells))))));
   }
   if (sec.near) body.append(nearRow(days, dw));
   if (sec.events) body.append(eventsRow(days, dw, idx));
@@ -1202,14 +1208,16 @@ function refreshPeriod(){
   const thisBtn = $(".nav .btn"); if (thisBtn) thisBtn.textContent = S.view === "week" ? t("thisWeek") : t("thisMonth");
   if (S.portal){ renderChart(host, { vendor: S.portal }); return true; }
   const gs = $("#goals-slot"); if (gs){ gs.innerHTML = ""; if (sections().goals) gs.append(goalsStrip()); }
-  const lsl = $("#list-slot"); if (lsl){ lsl.innerHTML = ""; if (sections().list) renderList(lsl); }
+  const mks = $("#marks-slot"); if (mks) mks.replaceChildren(...[marksStrip()].filter(Boolean));
+  const lsl = $("#list-slot"); if (lsl){ lsl.innerHTML = ""; if (sections().list && !isPhone()) renderList(lsl); }
   renderChart(host);
   return true;
 }
 
-function rowEl(r, dw, laneH, idx, single){
+function rowEl(r, dw, laneH, idx, single, marks){
   const H = r.lanes * laneH + 8;
   const tl = h("div", { class:"row-tl", style:`height:${H}px`, "data-area": r.area.id });
+  tl.append(...(marks || []));
   for (const it of r.items) tl.append(barEl(it, dw, laneH, idx));
   if (canEdit()) bindCreate(tl, r.area.id);
   const rowLab = h("div", { class:"row-lab" + (single ? " single" : "") },
@@ -1365,7 +1373,7 @@ function bindCreate(tl, areaId){
     if (e.target !== tl) return;
     e.preventDefault(); const d = dayAt(e.clientX); if (d) openCtx(e.clientX, e.clientY, emptyMenu(areaId, d, noteAnchorClient(e.clientX, e.clientY)));
   });
-  tl.addEventListener("dblclick", e => { if (e.target !== tl) return; const d = dayAt(e.clientX); if (d) addTask({ area: areaId, start: d }, true); });
+  tl.addEventListener("dblclick", e => { if (e.target !== tl || S.paint) return; const d = dayAt(e.clientX); if (d) addTask({ area: areaId, start: d }, true); });
   tl.addEventListener("pointerdown", e => {
     if (e.button !== 0 || e.target !== tl) return;
     const d0 = dayAt(e.clientX); if (!d0) return;
@@ -1578,6 +1586,183 @@ function renderList(host){
   host.append(box);
 }
 
+/* ---------- セルの色分け (cell colours with a meaning) ----------
+   ktmarks/{id} {color, text, cells:{"areaId|YYYY-MM-DD": true}} — one document per meaning.
+   新規 → セルの色分け: pick a colour + write what it means, then pick the cells on the chart. */
+const MARK_COLORS = ["#ffe14d","#ff9f43","#ff6b6b","#f78fd0","#b58cf0","#6cb6ff","#4fd1c5","#7ed957"];
+const marksSorted = () => list("marks").sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+const cellKey = (area, d) => `${area}|${d}`;
+/* "area|day" → mark */
+function markCells(){
+  const m = new Map();
+  for (const mk of marksSorted()) for (const k in mk.cells || {}) m.set(k, mk);
+  return m;
+}
+/* meanings that colour at least one cell of these days (and rows) */
+function marksIn(days, areaIds){
+  const d = new Set(days), a = areaIds ? new Set(areaIds) : null;
+  return marksSorted().filter(mk => Object.keys(mk.cells || {}).some(k => { const [ar, day] = k.split("|"); return d.has(day) && (!a || a.has(ar)) && S.D.areas.has(ar); }));
+}
+/* cell backgrounds of one chart row (behind the bars, never catching the pointer) */
+function markEls(areaId, dw, days, cells){
+  const out = [];
+  days.forEach((d, i) => {
+    const mk = cells.get(cellKey(areaId, d));
+    if (mk) out.push(h("div", { class:"cellmark", style:`left:${i*dw}px;width:${dw}px;--mc:${mk.color}`, title: mk.text }));
+  });
+  return out;
+}
+/* legend strip above the chart, separate from the 業者 / 作業 legend */
+function marksStrip(){
+  const items = marksIn(viewDays());
+  if (!items.length) return null;
+  return h("section", { class:"marks-strip" },
+    h("b", { text: t("markLegend") }),
+    items.map(mk => h(canEdit() ? "button" : "span", { class:"mk-item", onclick: canEdit() ? openMarks : null },
+      h("i", { style:`--mc:${mk.color}` }), h("span", { text: mk.text }))));
+}
+
+/* 新規 → セルの色分け */
+function openMarks(){
+  if (!canEdit()) return;
+  stopPaint();
+  let editing = null;
+  const used = () => new Set(marksSorted().map(m => m.color));
+  const d = { color: MARK_COLORS.find(c => !used().has(c)) || MARK_COLORS[0], text:"" };
+  const listBox = h("div", { class:"mk-list" }), colorBox = h("div", { class:"mk-colors" }), formT = h("b", { class:"f-l" });
+  const input = h("input", { placeholder: t("markPh"), maxlength:"60", autofocus:true, oninput: e => d.text = e.target.value });
+  const submit = h("button", { class:"btn primary", onclick: () => save() });
+  const custom = h("input", { type:"color", "aria-label": t("color"), oninput: e => { d.color = e.target.value; drawColors(); } });
+  function drawColors(){
+    colorBox.innerHTML = "";
+    colorBox.append(...MARK_COLORS.map(c => h("button", { type:"button", class:"mk-sw" + (d.color === c ? " on" : ""), style:`--mc:${c}`, "aria-label": c, onclick: () => { d.color = c; drawColors(); } })), custom);
+    custom.value = d.color;
+  }
+  function drawForm(){
+    formT.textContent = t(editing ? "markEdit" : "markNew");
+    submit.innerHTML = ""; submit.append(icon("check"), t(editing ? "save" : "markPick"));
+    input.value = d.text; drawColors();
+  }
+  function drawList(){
+    listBox.innerHTML = "";
+    listBox.append(...marksSorted().map(mk => h("div", { class:"mk-row" },
+      h("i", { style:`--mc:${mk.color}` }),
+      h("span", { class:"mk-name", text: mk.text }),
+      h("small", { class:"muted", text: t("markCount", { n: Object.keys(mk.cells || {}).length }) }),
+      h("button", { type:"button", class:"btn sm", onclick: () => { close(); startPaint(mk.id); } }, t("markPickShort")),
+      h("button", { type:"button", class:"icon-btn sm", title: t("markEdit"), "aria-label": t("markEdit"), onclick: () => { editing = mk.id; d.color = mk.color; d.text = mk.text; drawForm(); input.focus(); } }, icon("edit")),
+      h("button", { type:"button", class:"icon-btn sm danger-t", title: t("delete"), "aria-label": t("delete"), onclick: async () => {
+        if (!await confirmBox(t("markDelQ", { name: mk.text }), t("delete"), true)) return;
+        S.D.marks.delete(mk.id); if (editing === mk.id){ editing = null; d.text = ""; drawForm(); }
+        drawList(); render();
+        try { await delDoc(COL.marks, mk.id); } catch {}
+      } }, icon("trash")))));
+  }
+  async function save(){
+    const text = d.text.trim();
+    if (!text){ toast(t("markNeedText"), true); input.focus(); return; }
+    const isNew = !editing, id = editing || rid();
+    const out = isNew ? { color: d.color, text, cells:{} } : { ...S.D.marks.get(id), color: d.color, text };
+    S.D.marks.set(id, { ...stamp(out, isNew), id }); close(); render();
+    if (isNew) startPaint(id);
+    try { await saveDoc(COL.marks, id, out, isNew); } catch {}
+  }
+  drawForm(); drawList();
+  const close = modal({ title: t("cellColor"), icon:"palette", cls:"sm", body: h("form", { class:"form", onsubmit: e => { e.preventDefault(); save(); } },
+    h("p", { class:"muted small", text: t("markLead") }),
+    listBox, formT, colorBox, field(t("markMeaning"), input),
+    h("button", { type:"submit", hidden:true })),
+    foot: [h("div", { class:"tb-space" }), h("button", { class:"btn ghost", onclick: () => close() }, t("cancel")), submit] });
+}
+
+/* cell picking: click a cell to colour it (click again to clear), drag for several days */
+function startPaint(id){
+  if (!canEdit() || !S.D.marks.has(id)) return;
+  cancelPlace();
+  S.paint = id; render();
+  drawPaintBar();
+  toast(t("markHint"));
+}
+function stopPaint(){
+  if (!S.paint) return;
+  S.paint = null; document.body.classList.remove("painting"); $(".paint-bar")?.remove();
+}
+function drawPaintBar(){
+  $(".paint-bar")?.remove();
+  const mk = S.D.marks.get(S.paint);
+  if (!mk || !canEdit()) return stopPaint();
+  document.body.classList.add("painting");
+  document.body.append(h("div", { class:"paint-bar" },
+    h("i", { style:`--mc:${mk.color}` }),
+    h("span", { class:"pb-t" }, h("b", { text: mk.text }), h("small", { text: t("markHint") })),
+    h("button", { class:"btn sm primary", onclick: () => { stopPaint(); render(); } }, icon("check"), t("markDone2"))));
+}
+async function paintCells(area, days){
+  const id = S.paint, mk = S.D.marks.get(id);
+  if (!mk) return stopPaint();
+  const keys = days.map(d => cellKey(area, d));
+  const erase = keys.length === 1 && !!mk.cells?.[keys[0]];
+  const changed = [];
+  for (const m of marksSorted()){
+    const cells = { ...(m.cells || {}) }; let dirty = false;
+    for (const k of keys){
+      if (m.id === id){ if (erase){ delete cells[k]; dirty = true; } else if (!cells[k]){ cells[k] = true; dirty = true; } }
+      else if (!erase && cells[k]){ delete cells[k]; dirty = true; }     // one colour per cell
+    }
+    if (dirty){ const next = { ...m, cells }; S.D.marks.set(m.id, next); changed.push(next); }
+  }
+  render();
+  for (const m of changed){ try { await saveDoc(COL.marks, m.id, m); } catch {} }
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && S.paint){ stopPaint(); render(); } });
+document.addEventListener("pointerdown", e => {
+  if (!S.paint || e.button !== 0) return;
+  const tl = e.target.closest?.(".chart-wrap .row-tl[data-area]");
+  if (!tl) return;
+  e.preventDefault(); e.stopPropagation();
+  const d0 = dayAt(e.clientX); if (!d0) return;
+  const area = tl.dataset.area, { dw, days, idx } = chartEls;
+  const color = S.D.marks.get(S.paint)?.color;
+  const ghost = h("div", { class:"paint-ghost", style:`--mc:${color}` }); tl.append(ghost);
+  let d1 = d0;
+  const span = () => [Math.min(idx.get(d0), idx.get(d1)), Math.max(idx.get(d0), idx.get(d1))];
+  const draw = () => { const [a, b] = span(); ghost.style.left = a * dw + "px"; ghost.style.width = (b - a + 1) * dw + "px"; };
+  draw(); S.drag = true;
+  const move = ev => { d1 = dayAt(ev.clientX) || d1; draw(); };
+  const up = ev => {
+    removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", up, true);
+    S.drag = false; ghost.remove();
+    if (ev.type !== "pointerup") return;
+    const [a, b] = span();
+    paintCells(area, days.slice(a, b + 1));
+  };
+  addEventListener("pointermove", move, true); addEventListener("pointerup", up, true); addEventListener("pointercancel", up, true);
+}, true);
+
+/* PDF: the colour legend as its own band at the top of the sheet. Returns its height; draws when y is given. */
+function pdfMarkLegend(c, items, x0, x1, labelW, y){
+  if (!items.length) return 0;
+  const fs = 2.8, lh = 5, sw = 5.5;
+  c.font = `400 ${fs}px ${PFONT}`;
+  const pos = []; let x = x0 + labelW + 2, line = 0;
+  for (const mk of items){
+    const w = Math.min(sw + 1.5 + c.measureText(mk.text).width + 6, x1 - x0 - labelW - 3);
+    if (x + w > x1 - 1 && x > x0 + labelW + 2){ line++; x = x0 + labelW + 2; }
+    pos.push({ mk, x, line, w }); x += w;
+  }
+  const H = (line + 1) * lh + 1.6;
+  if (y == null) return H;
+  pRect(c, x0, y, x1 - x0, H, null, "#000", .3);
+  pLine(c, x0 + labelW, y, x0 + labelW, y + H, .2, "#000");
+  pText(c, t("markLegend"), x0 + labelW / 2, y + H / 2 + 1, 2.7, { bold:true, align:"center", max: labelW - 1 });
+  for (const p of pos){
+    const py = y + .8 + p.line * lh;
+    pRect(c, p.x, py + .8, sw, 3.4, "#fff"); pRect(c, p.x, py + .8, sw, 3.4, rgba(p.mk.color, .55), "#555", .15);
+    pText(c, p.mk.text, p.x + sw + 1.5, py + 3.6, fs, { max: p.w - sw - 3 });
+  }
+  return H;
+}
+
 /* ---------- 批注 (sticky notes) and 閲覧モード (hand / drag to pan) ----------
    A note is pinned to a day (+ fraction) on the timeline and to an area row (+ offset in lanes),
    so it stays at the same spot of the chart when the period, width or density changes. */
@@ -1591,7 +1776,7 @@ function setShowNotes(on){
   toast(t(on ? "notesOn" : "notesOff")); render();
 }
 function setRead(on){
-  S.read = on; cancelPlace();
+  S.read = on; cancelPlace(); stopPaint();
   toast(t(on ? "readOn" : "readOff")); render();
 }
 function notesToggle(cls){
@@ -1750,6 +1935,7 @@ function bindPan(wrap){
     let lx = e.clientX, ly = e.clientY, moved = false;
     const sx = lx, sy = ly;
     const move = ev => {
+      if (!(ev.buttons & 1)) return up();   // button released somewhere we got no pointerup (outside the window, menu…)
       if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
       if (!moved){ moved = true; wrap.classList.add("panning"); hideTip(); closeCtx(); }
       ev.preventDefault();
@@ -1761,12 +1947,13 @@ function bindPan(wrap){
     };
     const swallow = ev => { if (moved){ ev.stopPropagation(); ev.preventDefault(); } };
     const up = () => {
-      removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
+      removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); removeEventListener("pointercancel", up, true); removeEventListener("blur", up);
       wrap.classList.remove("panning");
       setTimeout(() => { wrap.removeEventListener("pointerup", swallow, true); wrap.removeEventListener("click", swallow, true); }, 0);
     };
     wrap.addEventListener("pointerup", swallow, true); wrap.addEventListener("click", swallow, true);
-    addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", up);
+    // capture phase on window: runs before "swallow" stops the event at the chart
+    addEventListener("pointermove", move, true); addEventListener("pointerup", up, true); addEventListener("pointercancel", up, true); addEventListener("blur", up);
     e.preventDefault();   // no text selection while dragging
   }, true);
 }
@@ -1823,6 +2010,7 @@ function setLang(l){ S.lang = l; ls.set("kt-lang", l); resetDayCache(); applyThe
 
 function render(){
   if (S.drag) return;
+  if (S.paint && (!canEdit() || !S.D.marks.has(S.paint))) stopPaint();
   const a = chartAnchor(); if (a) S.scroll = a;
   hideTip(); closeCtx();
   applyTheme();
@@ -1839,19 +2027,22 @@ function render(){
   if (S.portal !== null){ renderPortal(app); return; }
   if (!S.auth){ document.body.classList.remove("can-edit"); app.append(lockScreen(gate)); return; }
   document.body.classList.toggle("can-edit", canEdit());
+  const phone = isPhone();
+  document.body.classList.toggle("phone", phone);
   app.append(appBar(), toolbar());
-  if (S.showFilter) app.append(filterPanel());
+  if (S.showFilter && !phone) app.append(filterPanel());
   const sec = sections();
   const main = h("main", { class:"main" });
   app.append(main);
   const gs = h("div", { id:"goals-slot" }); if (sec.goals) gs.append(goalsStrip()); main.append(gs);
+  const mks = h("div", { id:"marks-slot" }, marksStrip()); main.append(mks);
   const host = h("div", { class:"chart-host" });
   main.append(host);
   renderChart(host);
   if (sec.legend) main.append(legend());
-  const lsl = h("div", { id:"list-slot" }); if (sec.list) renderList(lsl); main.append(lsl);
+  const lsl = h("div", { id:"list-slot" }); if (sec.list && !phone) renderList(lsl); main.append(lsl);
   if (sf){ const i = $(".search input"); if (i){ i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
-  main.append(h("footer", { class:"foot" }, coLogo(), h("span", { text: `${t("appName")} v${VERSION}` }), h("span", { class:"muted", text: S.D.project?.name || "" })));
+  if (!phone) main.append(h("footer", { class:"foot" }, coLogo(), h("span", { text: `${t("appName")} v${VERSION}` }), h("span", { class:"muted", text: S.D.project?.name || "" })));
 }
 
 function loadingScreen(){
@@ -1867,7 +2058,19 @@ function loadingScreen(){
       h("button", { class:"btn primary", onclick: () => location.reload() }, icon("refresh"), t("retry"))) : null);
 }
 
+/* phone: title, sync state and one small menu */
+function phoneBar(){
+  const proj = S.D.project || {};
+  return h("header", { class:"appbar" },
+    h("div", { class:"brand" }, coLogo(), h("div", { class:"brand-t" }, h("b", { text: proj.name || t("appName") }))),
+    h("div", { class:"ab-right" }, syncPill(),
+      h("div", { class:"menu-wrap" }, h("button", { class:"icon-btn", title: t("more"), "aria-label": t("more"), onclick: e => toggleMenu(e, [
+        { label: t("notesShow"), checked: S.showNotes, on: () => setShowNotes(!S.showNotes) },
+        { sep:true },
+        ...[["ja","日本語"],["zh","中文"],["en","English"]].map(([k, n]) => ({ label:n, checked: S.lang === k, on: () => setLang(k) }))]) }, icon("more")))));
+}
 function appBar(){
+  if (isPhone()) return phoneBar();
   const proj = S.D.project || {};
   const modeChip = hasEdit() && S.read
     ? h("button", { class:"mode-chip read", onclick: () => setRead(false), title: t("readExit") }, icon("hand"), h("span", { class:"mc-t" }, h("b", { text: t("readMode") }), h("small", { text: t("readExit") })), icon("x", "sm"))
@@ -1904,8 +2107,8 @@ function appBar(){
 }
 
 function toolbar(){
-  const nf = fltActive();
-  return h("div", { class:"toolbar" },
+  const nf = fltActive(), phone = isPhone();
+  const bar = h("div", { class:"toolbar" },
     h("div", { class:"seg", role:"tablist" },
       [["month","monthly"],["week","weekly"]].map(([v, k]) => h("button", { role:"tab", "aria-pressed": String(S.view === v), onclick: () => { S.view = v; ls.set("kt-view", v); S.jump = "start"; render(); } }, icon(v === "month" ? "calendar" : "gantt"), h("span", { text: t(k) })))),
     h("div", { class:"nav" },
@@ -1931,6 +2134,9 @@ function toolbar(){
     h("button", { class:"btn ghost show-sm", onclick: openExport, "aria-label": t("export") }, icon("download")),
     canEdit() ? h("div", { class:"menu-wrap new-wrap" },
       h("button", { class:"btn primary", "aria-haspopup":"menu", onclick: e => toggleMenu(e, newMenu(), "new-menu") }, icon("plus"), h("span", { text: t("newBtn") }), icon("down", "sm"))) : null);
+  // phone: only month/week and moving through time
+  if (phone) [...bar.children].forEach(el => { if (!el.matches(".seg:not(.sm), .nav")) el.remove(); });
+  return bar;
 }
 /* 新規: one button, every kind of thing you can add */
 function newMenu(){
@@ -1944,6 +2150,7 @@ function newMenu(){
     { sep:true },
     { title: t("newOther") },
     { icon:"sticky", label: t("addNote"), sub: t("newNoteSub"), on: startPlaceNote },
+    { icon:"palette", label: t("cellColor"), sub: t("cellColorSub"), on: openMarks },
     sec.events ? { icon:"calendar", label: t("addEvent"), on: () => openEvent(null, day) } : null,
     sec.duty ? { icon:"shield", label: t("addDuty"), on: () => openDuty(null, day) } : null,
     S.view === "month" ? { icon:"flag", label: t("monthGoals"), on: openMonth } : null,
@@ -2164,7 +2371,7 @@ function viewTask(tk){
       h("dt", { text: t("status") }), h("dd", { text: tk.done ? t("doneLbl") : t("planned") })),
     tk.note ? h("div", { class:"note-box" }, icon("alert"), h("div", {}, h("b", { text: t("noteCaution") }), h("p", { text: tk.note }))) : null,
     tk.updatedBy ? h("div", { class:"meta" }, icon("clock"), h("span", { text: t("updatedBy", { name: tk.updatedBy, time: fmtTime(tk.updatedAt) }) })) : null,
-    h("p", { class:"muted small", text: t("viewOnlyHint") })) });
+    isPhone() ? null : h("p", { class:"muted small", text: t("viewOnlyHint") })) });
 }
 
 /* ---------- events / duty / month ---------- */
@@ -2634,11 +2841,11 @@ const LIB = {
 };
 async function loadLib(srcs){ let err; for (const u of srcs){ try { await loadScript(u); return; } catch (e){ err = e; } } throw err; }
 function openExport(){
-  const o = { fmt:"pdf", view:S.view, month:S.month, weekStart:S.weekStart, weekSpan:S.weekSpan, paper:"a3", filter: fltActive() > 0, sec: { ...sections() }, notes:true, stickies: S.showNotes && S.D.notes.size > 0, list: sections().list };
+  const o = { fmt:"pdf", view:S.view, month:S.month, weekStart:S.weekStart, weekSpan:S.weekSpan, paper:"a3", filter: fltActive() > 0, sec: { ...sections() }, notes:true, stickies: S.showNotes && S.D.notes.size > 0, list: false };
   const checks = h("div", { class:"checks col" });
   const drawChecks = () => { checks.innerHTML = "";
     checks.append(...[["goals","sec_goals"],["near","sec_near"],["events","sec_events"],["duty","sec_duty"]].filter(([k]) => k !== "goals" || o.view === "month").map(([k, lab]) => h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.sec[k], onchange: e => o.sec[k] = e.target.checked }), h("span", { text: t(lab) }))),
-      h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.list, onchange: e => o.list = e.target.checked }), h("span", { text: t("incList") })),
+      h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.list, onchange: e => o.list = e.target.checked }), h("span", { text: t(o.fmt === "pdf" ? "incListPdf" : "incList") })),
       h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.stickies, disabled: !S.D.notes.size || null, onchange: e => o.stickies = e.target.checked }), h("span", { text: t("incNotes") + (S.D.notes.size ? ` (${S.D.notes.size})` : "") })),
       h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.filter, onchange: e => o.filter = e.target.checked }), h("span", { text: t("applyFilter") + (fltActive() ? ` (${fltActive()})` : "") }))); };
   drawChecks();
@@ -2653,7 +2860,7 @@ function openExport(){
   drawRange();
   const paperF = field(t("paper"), sel(o.paper, [{ value:"a3", label:"A3 横" }, { value:"a4", label:"A4 横" }], e => o.paper = e.target.value));
   const fmtCards = h("div", { class:"radio-cards fmt" }, [["pdf","pdf","PDF","fmtPdfSub"],["xlsx","xls","Excel (.xlsx)","fmtXlsSub"]].map(([v, ic, lab, sub]) =>
-    h("label", { class:"rcard" }, h("input", { type:"radio", name:"fmt", checked: o.fmt === v, onchange: () => { o.fmt = v; paperF.style.display = v === "pdf" ? "" : "none"; } }), icon(ic), h("b", { text: lab }), h("small", { text: t(sub) }))));
+    h("label", { class:"rcard" }, h("input", { type:"radio", name:"fmt", checked: o.fmt === v, onchange: () => { o.fmt = v; paperF.style.display = v === "pdf" ? "" : "none"; drawChecks(); } }), icon(ic), h("b", { text: lab }), h("small", { text: t(sub) }))));
   const btn = h("button", { class:"btn primary", onclick: async () => {
     btn.disabled = true; btn.classList.add("busy");
     try { o.fmt === "pdf" ? await exportPdf(o) : await exportXlsx(o); close(); }
@@ -2662,7 +2869,7 @@ function openExport(){
   } }, icon("download"), t("doExport"));
   const close = modal({ title: t("export"), icon:"download", body: h("div", { class:"form" },
     fmtCards,
-    field(t("range"), h("div", { class:"seg" }, [["month","monthly"],["week","weekly"]].map(([v, k]) => h("button", { "aria-pressed": String(o.view === v), onclick: e => { o.view = v; e.currentTarget.parentNode.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget))); o.sec = { ...sections(v) }; o.list = o.sec.list; drawRange(); drawChecks(); }, text: t(k) })))),
+    field(t("range"), h("div", { class:"seg" }, [["month","monthly"],["week","weekly"]].map(([v, k]) => h("button", { "aria-pressed": String(o.view === v), onclick: e => { o.view = v; e.currentTarget.parentNode.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget))); o.sec = { ...sections(v) }; drawRange(); drawChecks(); }, text: t(k) })))),
     rangeBox, paperF,
     field(t("include"), checks),
   ), foot: [h("div", { class:"tb-space" }), h("button", { class:"btn ghost", onclick: () => close() }, t("cancel")), btn] });
@@ -2961,7 +3168,7 @@ async function exportPdf(o){
   await document.fonts?.ready;
   const logo = await getLogo();
   const paper = o.paper === "a4" ? { w:297, h:210, k:9 } : { w:420, h:297, k:7 };
-  const pages = drawSheetPages(o, paper, logo);
+  const pages = [drawSheet(o, paper, logo)];
   if (o.list) pages.push(...drawListPages(o, paper));
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF({ orientation:"landscape", unit:"mm", format: o.paper, compress:true });
@@ -2987,7 +3194,7 @@ function pVert(c, s, x, y, size, opt = {}){
 function pLine(c, x0, y0, x1, y1, w, color, dash){ c.beginPath(); c.setLineDash(dash || []); c.strokeStyle = color || "#000"; c.lineWidth = w; c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); c.setLineDash([]); }
 function pRect(c, x, y, w, h, fill, stroke, lw){ if (fill){ c.fillStyle = fill; c.fillRect(x, y, w, h); } if (stroke){ c.strokeStyle = stroke; c.lineWidth = lw || .2; c.strokeRect(x, y, w, h); } }
 
-function drawSheetPages(o, paper, logo){
+function sheetLayout(o, paper){
   const days = exportDays(o), n = days.length, d0 = days[0], d1 = days[n-1];
   const idx = new Map(days.map((d, i) => [d, i]));
   const M = 8, GW = 9, AW = 15, RW = o.paper === "a4" ? 26 : 34;
@@ -2998,25 +3205,30 @@ function drawSheetPages(o, paper, logo){
   const nearH = o.sec.near ? 5 : 0, evH = o.sec.events ? (o.view === "week" ? 12 : 17) : 0, dutyRH = 3.9, dutyH = o.sec.duty ? dutyRH * 8 : 0;
   const bodyTop = TOP + titleH + goalsH + headH;
   const bottomH = nearH + evH + dutyH;
-  const avail = paper.h - M - bodyTop;
+  const marks = marksIn(days, rows.map(r => r.area.id));
+  const markH = pdfMarkLegend(document.createElement("canvas").getContext("2d"), marks, X0, XE, GW + AW);
   const totalLanes = rows.reduce((s, r) => s + r.lanes, 0) || 1;
-  let laneH = clamp((avail - bottomH) / totalLanes, 5.2, o.view === "week" ? 10 : 8.4);
-  // paginate
-  const pagesRows = []; let cur = [], used = 0;
-  rows.forEach((r, i) => {
-    const hgt = r.lanes * laneH + 1.2;
-    const isLast = i === rows.length - 1;
-    const limit = avail - (isLast ? bottomH : 0);
-    if (cur.length && used + hgt > limit){ pagesRows.push(cur); cur = []; used = 0; }
-    cur.push(r); used += hgt;
-  });
-  if (cur.length || !pagesRows.length) pagesRows.push(cur);
-  if (pagesRows.length > 1){ const lastUsed = pagesRows[pagesRows.length-1].reduce((s, r) => s + r.lanes * laneH + 1.2, 0); if (lastUsed + bottomH > avail) pagesRows.push([]); }
-  const out = [];
+  const MINLANE = 5.2;
+  /* height the sheet needs at the smallest readable lane height */
+  const need = bodyTop + markH + totalLanes * MINLANE + rows.length * 1.2 + bottomH + M;
+  const avail = paper.h - M - bodyTop - markH - bottomH - rows.length * 1.2;
+  const laneH = clamp(avail / totalLanes, MINLANE, o.view === "week" ? 10 : 8.4);
+  return { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, dutyRH, dutyH, bottomH, marks, markH, laneH, need };
+}
+function drawSheet(o, paper, logo){
+  let s = 1, L = sheetLayout(o, paper), page = paper;
+  for (let i = 0; i < 6 && L.need > page.h + .01; i++){
+    s = Math.max(s * 1.02, L.need / paper.h);
+    page = { w: paper.w * s, h: paper.h * s, k: paper.k };
+    L = sheetLayout(o, page);
+  }
+  // keep the bitmap within what browsers can allocate (about 16 megapixels)
+  page = { ...page, k: Math.min(paper.k, Math.sqrt(15.5e6 / (page.w * page.h))) };
+  const { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, dutyRH, dutyH, bottomH, marks, markH, laneH } = L;
+  paper = page;
   const pr = S.D.project || {};
-  pagesRows.forEach((prow, pi) => {
     const { cv, c } = mkCanvas(paper);
-    const isLast = pi === pagesRows.length - 1;
+    const prow = rows, isLast = true;
     // title
     pRect(c, X0, TOP, GW + AW, titleH, null, "#000", .45);
     pText(c, o.view === "week" ? t("weeklyTitle") : t("monthlyTitle"), X0 + (GW + AW) / 2, TOP + titleH / 2 + 1.6, 4.3, { bold:true, align:"center" });
@@ -3024,8 +3236,9 @@ function drawSheetPages(o, paper, logo){
     pText(c, [pr.period?.start ? `${t("projPeriod")}：${fmtYMD(pr.period.start)}〜${pr.period.end ? fmtYMD(pr.period.end) : ""}` : "", `${t("printedAt")}：${fmtTime(Date.now())}`, meName() ? `${t("author")}：${meName()}` : ""].filter(Boolean).join("　　"), XD + 2, TOP + 9.4, 2.4, { color:"#444" });
     if (logo){ const lh = titleH - 1, lw = lh * logo.width / logo.height; c.drawImage(logo, XE - lw, TOP + .3, lw, lh); }
     pText(c, pr.company || "", XE - (logo ? (titleH - 1) * logo.width / logo.height + 2 : 0), TOP + 9.4, 2.6, { align:"right", color:"#444" });
-    if (pagesRows.length > 1) pText(c, `${pi + 1} / ${pagesRows.length}`, XE, paper.h - 3, 2.4, { align:"right", color:"#666" });
     let y = TOP + titleH;
+    if (markH){ pdfMarkLegend(c, marks, X0, XE, GW + AW, y); y += markH; }
+    const frameTop = y;
     if (goalsH){
       const m = S.D.months.get(o.month) || {};
       pRect(c, X0, y, XE - X0, goalsH, "#f6f7f9", "#000", .2);
@@ -3067,6 +3280,14 @@ function drawSheetPages(o, paper, logo){
     const secTotal = isLast ? bottomH : 0;
     const fillTo = isLast ? paper.h - M - secTotal : Math.max(bodyY0 + bodyH, paper.h - M);
     days.forEach((d, i) => { if (dayInfo(d).off) pRect(c, XD + i * dw, bodyY0, dw, fillTo - bodyY0 + (isLast ? secTotal - dutyH : 0), "#d0d0d0"); });
+    {   // coloured cells, under the grid and the bars
+      const cells = markCells(); let ry = bodyY0;
+      for (const r of prow){
+        const rh = r.lanes * laneH + 1.2 + pad;
+        days.forEach((d, i) => { const mk = cells.get(cellKey(r.area.id, d)); if (mk) pRect(c, XD + i * dw, ry, dw, rh, rgba(mk.color, .55)); });
+        ry += rh;
+      }
+    }
     for (let i = 1; i < n; i++) pLine(c, XD + i * dw, bodyY0, XD + i * dw, fillTo, .1, "#9a9a9a");
     let gi = 0; const rowsY = [];
     while (gi < prow.length){
@@ -3129,13 +3350,11 @@ function drawSheetPages(o, paper, logo){
     // frame
     const yEnd = isLast ? paper.h - M : fillTo;
     const drawNotes = o.stickies ? () => drawPdfNotes(c, rowsY, days, XD, XE, dw, laneH, o.paper === "a4" ? .85 : 1) : null;
-    pRect(c, X0, TOP + titleH, XE - X0, yEnd - TOP - titleH, null, "#000", .5);
+    pRect(c, X0, frameTop, XE - X0, yEnd - frameTop, null, "#000", .5);
     [XA, XD, XR].forEach(x => pLine(c, x, bodyY0, x, isLast ? paper.h - M - bottomH + (x === XA ? 0 : 0) : yEnd, x === XA ? .2 : .3, "#000"));
     if (isLast && bottomH){ pLine(c, XD, paper.h - M - bottomH, XD, yEnd, .3, "#000"); pLine(c, XR, paper.h - M - bottomH, XR, yEnd, .3, "#000"); }
     drawNotes?.();
-    out.push(cv);
-  });
-  return out;
+  return cv;
 }
 function wrapText(c, s, max, size){
   c.font = `400 ${size}px ${PFONT}`; const out = []; let line = "";
@@ -3241,7 +3460,7 @@ async function boot(){
   else store = localStore();
   if (store.mode === "local") S.sync = "local";
   if ("serviceWorker" in navigator && !window.claude && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
-  const need = ["areas","vendors","trades","tasks","events","duty","months","config","notes"];
+  const need = ["areas","vendors","trades","tasks","events","duty","months","config","notes","marks"];
   const got = new Set();
   const timer = setTimeout(() => { if (!S.loaded){ setSync("offline"); render(); } }, 12000);
   const mark = (k, meta) => {
@@ -3251,7 +3470,7 @@ async function boot(){
     rerender(); refreshSettings();
   };
   const onErr = e => { console.error(e); if (!S.loaded) S.loadErr = e; setSync("offline"); if (S.loaded) toast(t("s_offline") + (e?.code ? ` (${e.code})` : ""), true); render(); };
-  for (const k of ["areas","vendors","trades","tasks","events","duty","notes"]){
+  for (const k of ["areas","vendors","trades","tasks","events","duty","notes","marks"]){
     store.watchCol(COL[k], (rows, meta) => { mirrorCol(COL[k], rows); S.D[k] = new Map(rows.map(r => [r.id, { ...r.data, id: r.id }])); mark(k, meta); }, onErr);
   }
   store.watchCol(COL.months, (rows, meta) => { mirrorCol(COL.months, rows); S.D.months = new Map(rows.map(r => [r.id, r.data])); mark("months", meta); }, onErr);
