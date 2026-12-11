@@ -10,7 +10,7 @@ const newItem = text => [["click", ...NEW], menu(text)];
 
 const CHAPTERS = [
 { title:"はじめに", lessons:[
-  { id:"screen", title:"画面の見方", lead:"まずは画面のどこに何があるかを確認しましょう。", steps:[
+  { id:"overview", title:"画面の見方", lead:"まずは画面のどこに何があるかを確認しましょう。", steps:[
     ["左上には<b>工事名と工期</b>が表示されます。", ["move", ".appbar .brand-t"]],
     ["中央が<b>工程表</b>です。横が日付、縦が区域（場所）です。緑色の日付が「今日」です。", ["move", ".chart-wrap .hc-corner"], ["move", ".chart-wrap .hc-day.today"]],
     ["線の1本が1つの作業です。マウスを乗せると内容が表示されます。", ["move", "bar:脱型・シール"], ["move", "bar:中間貫通設置"]],
