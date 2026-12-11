@@ -1,0 +1,76 @@
+:root{ --navy:#12304d; --brand:#00a0a8; --brand-d:#00767c; --bg:#eef0f3; --panel:#fff; --line:#dde1e7; --ink:#17202b; --ink2:#525d6c; }
+*{ box-sizing:border-box; }
+html,body{ margin:0; background:var(--bg); color:var(--ink); font:15px/1.7 "Noto Sans JP",-apple-system,"Hiragino Sans",Meiryo,sans-serif; }
+[hidden]{ display:none!important; }
+.top{ position:sticky; top:0; z-index:10; height:56px; display:flex; align-items:center; gap:12px; padding:0 20px; background:var(--navy); color:#fff; }
+.top img{ height:36px; background:#fff; border-radius:6px; padding:2px; }
+.top h1{ font-size:17px; margin:0; flex:1; }
+.top h1 span{ font-weight:400; opacity:.75; margin-left:6px; }
+.btn{ display:inline-flex; align-items:center; justify-content:center; gap:6px; height:36px; padding:0 14px; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--ink); font:inherit; font-size:13.5px; font-weight:700; cursor:pointer; text-decoration:none; white-space:nowrap; }
+.btn:hover{ border-color:var(--brand); }
+.btn.primary{ background:var(--brand); border-color:var(--brand); color:#fff; }
+.btn[aria-pressed=true]{ background:#fff6d6; border-color:#e0a800; }
+.btn:disabled{ opacity:.4; cursor:default; }
+.layout{ display:flex; align-items:flex-start; }
+#nav{ position:sticky; top:56px; width:248px; flex:none; height:calc(100vh - 56px); overflow:auto; padding:10px 10px 40px; background:var(--panel); border-right:1px solid var(--line); }
+#nav h2{ margin:16px 8px 4px; font-size:11.5px; letter-spacing:.08em; color:var(--brand-d); }
+#nav a{ display:block; padding:5px 10px; border-radius:6px; color:var(--ink); text-decoration:none; font-size:13.5px; }
+#nav a:hover{ background:var(--bg); }
+#nav a.on{ background:var(--brand); color:#fff; font-weight:700; }
+main{ flex:1; min-width:0; max-width:1180px; margin:0 auto; padding:18px 24px 60px; }
+#picker{ display:none; }
+.head p{ margin:0; color:var(--ink2); }
+.head p:first-child{ display:flex; justify-content:space-between; font-size:12px; font-weight:700; color:var(--brand-d); }
+.head h2{ margin:0; font-size:22px; }
+.player{ margin-top:12px; background:var(--panel); border:1px solid var(--line); border-radius:14px; overflow:hidden; box-shadow:0 6px 24px rgba(18,48,77,.08); }
+.stage-wrap{ display:flex; justify-content:center; background:#c9ced6; }
+#stage{ position:relative; overflow:hidden; background:#fff; }
+#stage.phone{ margin:12px 0; border:8px solid #1c232d; border-radius:28px; box-sizing:content-box; }
+#screen{ position:absolute; left:0; top:0; transform-origin:0 0; }
+#app-frame{ width:100%; height:100%; border:0; display:block; }
+#shield{ position:absolute; inset:0; }
+#stage.practice #shield, #stage.practice #cursor, #stage.practice #ring{ display:none; }
+#cursor{ position:absolute; left:-4px; top:-3px; width:34px; height:34px; pointer-events:none; filter:drop-shadow(0 2px 3px rgba(0,0,0,.35)); z-index:5; }
+#cursor.down path{ fill:#ffd84d; }
+#ring{ position:absolute; border:3px solid #ff7a00; border-radius:9px; box-shadow:0 0 0 5px rgba(255,122,0,.22); opacity:0; pointer-events:none; transition:opacity .2s; z-index:4; }
+#ring.on{ opacity:1; }
+.ripple{ position:absolute; width:48px; height:48px; margin:-24px; border-radius:50%; background:rgba(255,122,0,.45); border:2px solid #ff7a00; pointer-events:none; animation:rip .65s ease-out forwards; z-index:4; }
+.ripple.right{ background:rgba(40,110,230,.4); border-color:#286ee6; }
+@keyframes rip{ from{ transform:scale(.25); opacity:1; } to{ transform:scale(1.4); opacity:0; } }
+#loading{ position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; background:#f6f7f9; color:var(--ink2); font-size:13px; z-index:7; }
+#loading i{ width:32px; height:32px; border:3px solid var(--line); border-top-color:var(--brand); border-radius:50%; animation:spin .8s linear infinite; }
+@keyframes spin{ to{ transform:rotate(1turn); } }
+#done{ position:absolute; left:0; right:0; bottom:16px; display:flex; justify-content:center; gap:10px; z-index:6; }
+#done .btn{ box-shadow:0 4px 16px rgba(0,0,0,.25); }
+.progress{ height:4px; background:var(--line); }
+#bar{ height:100%; width:0; background:var(--brand); transition:width .4s; }
+#caption{ display:flex; align-items:center; justify-content:center; gap:12px; min-height:68px; padding:10px 20px; background:#12304d; color:#fff; font-size:17px; font-weight:700; text-align:center; line-height:1.55; }
+#caption > b{ flex:none; width:30px; height:30px; display:grid; place-items:center; border-radius:50%; background:#ff7a00; font-size:15px; }
+.controls{ display:flex; flex-wrap:wrap; gap:8px; justify-content:center; padding:10px; }
+.controls select, #picker{ height:36px; border:1px solid var(--line); border-radius:8px; background:#fff; font:inherit; font-size:13.5px; padding:0 8px; }
+.below{ display:grid; grid-template-columns:3fr 2fr; gap:16px; margin-top:16px; align-items:start; }
+.below > div{ background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 16px; }
+.below h3{ margin:0 0 6px; font-size:13px; color:var(--brand-d); }
+#caption span b{ color:#ffc27a; }
+#steps{ margin:0; padding-left:22px; }
+#steps button{ border:0; background:none; font:inherit; color:inherit; text-align:left; padding:3px 6px; border-radius:6px; cursor:pointer; width:100%; }
+#steps button:hover{ background:var(--bg); }
+#steps li.on button{ background:#fff1e3; font-weight:700; }
+#steps li.past{ color:#8a94a3; }
+#tips{ margin:0; padding-left:20px; }
+.note{ font-size:12px; color:var(--ink2); text-align:center; }
+kbd{ border:1px solid #b9c0ca; border-bottom-width:2px; border-radius:4px; padding:0 5px; font-size:.85em; background:#fff; color:#17202b; }
+@media (max-width:900px){
+  #nav{ display:none; }
+  main{ padding:10px 8px 40px; }
+  #picker{ display:block; width:100%; margin-bottom:10px; }
+  .below{ grid-template-columns:1fr; }
+  #caption{ font-size:14.5px; }
+}
+
+@media (max-width:500px){
+  .top{ gap:8px; padding:0 10px; }
+  .top h1{ font-size:14px; white-space:nowrap; }
+  .top h1 span{ display:block; font-size:11px; margin:0; }
+  .top .btn{ font-size:12px; padding:6px 10px; white-space:nowrap; }
+}

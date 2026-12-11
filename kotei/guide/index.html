@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>現場工程表 使い方ガイド</title>
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="guide.css">
+</head>
+<body>
+<header class="top">
+  <img src="../logo.png" alt="">
+  <h1>現場工程表 <span>使い方ガイド</span></h1>
+  <a class="btn" href="../">アプリを開く</a>
+</header>
+<div class="layout">
+  <nav id="nav" aria-label="目次"></nav>
+  <main>
+    <select id="picker" aria-label="目次"></select>
+    <div class="head">
+      <p><span id="crumb"></span><span id="count"></span></p>
+      <h2 id="title"></h2>
+      <p id="lead"></p>
+    </div>
+    <div class="player">
+      <div class="stage-wrap">
+        <div id="stage">
+          <div id="screen">
+            <iframe id="app-frame" title="操作デモ" tabindex="-1"></iframe>
+            <div id="shield"></div>
+            <div id="ring"></div>
+            <svg id="cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 2l7.2 19 2.6-7.8L20.6 10.6z" fill="#fff" stroke="#111" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          </div>
+          <div id="loading"><i></i>デモ画面を準備しています…</div>
+          <div id="done" hidden>
+            <button type="button" id="again" class="btn">↻ もう一度</button>
+            <button type="button" id="done-next" class="btn primary">次の項目へ →</button>
+          </div>
+        </div>
+      </div>
+      <div class="progress"><div id="bar"></div></div>
+      <div id="caption" aria-live="polite"></div>
+      <div class="controls">
+        <button type="button" id="prev" class="btn">← 前へ</button>
+        <button type="button" id="play" class="btn"></button>
+        <button type="button" id="replay" class="btn">↻ 最初から</button>
+        <select id="speed" aria-label="再生速度"><option value="0.7">ゆっくり</option><option value="1" selected>標準</option><option value="1.6">速い</option></select>
+        <button type="button" id="practice" class="btn"></button>
+        <button type="button" id="next" class="btn primary">次へ →</button>
+      </div>
+    </div>
+    <section class="below">
+      <div><h3>手順</h3><ol id="steps"></ol></div>
+      <div id="tips-box"><h3>ポイント</h3><ul id="tips"></ul></div>
+    </section>
+    <p class="note">この画面は本物のアプリをサンプルデータで動かしたデモです。ここでの操作は本番の工程表に影響しません。</p>
+  </main>
+</div>
+<script src="lessons.js"></script>
+<script src="engine.js"></script>
+</body>
+</html>

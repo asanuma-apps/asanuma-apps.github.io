@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<base href="../">
+<title>現場工程表（デモ）</title>
+<script>
+/* Demo sandbox: the real app, but nothing here can touch real data.
+   Storage is in memory, no database config is loaded, no IndexedDB / folder access / service worker. */
+(() => {
+  const P = window.parent !== window ? window.parent : {};
+  const mem = new Map(Object.entries(P.guideSnap || { "kt-lang": "ja" }));
+  mem.set("kt-guide-tip", "off");   // the first-time tip would cover the demo
+  const storage = {
+    getItem: k => mem.has(k) ? mem.get(k) : null,
+    setItem: (k, v) => { mem.set(k, String(v)); },
+    removeItem: k => { mem.delete(k); },
+    clear: () => mem.clear(),
+    key: i => [...mem.keys()][i] ?? null,
+    get length(){ return mem.size; },
+  };
+  const def = (o, k, v) => Object.defineProperty(o, k, { configurable: true, get: () => v });
+  def(window, "localStorage", storage);
+  def(window, "sessionStorage", storage);
+  def(window, "indexedDB", undefined);
+  def(window, "showDirectoryPicker", undefined);
+  if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {});
+  window.demoDump = () => Object.fromEntries(mem);
+  // the sample schedule is December 2026: keep "today" there
+  const Real = Date, off = new Real(2026, 11, 11, 10, 0).getTime() - Real.now();
+  window.Date = class extends Real {
+    constructor(...a){ a.length ? super(...a) : super(Real.now() + off); }
+    static now(){ return Real.now() + off; }
+  };
+  // synthetic pointers have no capture
+  for (const m of ["setPointerCapture", "releasePointerCapture"]){
+    const f = Element.prototype[m];
+    Element.prototype[m] = function(id){ try { f.call(this, id); } catch {} };
+  }
+  if (window.HTMLInputElement) HTMLInputElement.prototype.showPicker = () => {};
+  window.print = () => {};
+})();
+</script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app"></div>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
