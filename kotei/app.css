@@ -842,3 +842,9 @@ body.phone .legend{ padding:10px 12px; }
 body.phone .lg-t small{ display:none; }
 body.phone .lg-item{ pointer-events:none; }
 body.phone .ev-slot{ display:none; }
+
+/* ---------- toolbar stays under the app bar while scrolling (not on phones) ---------- */
+body:not(.phone) .toolbar{ position:sticky; top:64px; z-index:55; background:var(--bg); }
+@media screen{
+  body:not(.phone) .chart-wrap{ max-height:calc(100vh - 64px - var(--tbh, 64px) - 12px); max-height:calc(100dvh - 64px - var(--tbh, 64px) - 12px); }
+}

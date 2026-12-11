@@ -2029,7 +2029,9 @@ function render(){
   document.body.classList.toggle("can-edit", canEdit());
   const phone = isPhone();
   document.body.classList.toggle("phone", phone);
-  app.append(appBar(), toolbar());
+  const tb = toolbar();
+  app.append(appBar(), tb);
+  watchToolbar(tb);
   if (S.showFilter && !phone) app.append(filterPanel());
   const sec = sections();
   const main = h("main", { class:"main" });
@@ -2104,6 +2106,14 @@ function appBar(){
       h("button", { class:"btn ghost hide-sm", onclick: openExport }, icon("download"), h("span", { text: t("export") })),
       h("button", { class:"icon-btn", title: t("settings"), "aria-label": t("settings"), onclick: () => openSettings() }, icon("gear")),
       modeChip));
+}
+
+/* the toolbar stays on screen; the chart needs its height (it wraps on narrow windows) */
+let tbWatch = null;
+function watchToolbar(el){
+  tbWatch?.disconnect();
+  tbWatch = new ResizeObserver(() => { if (el.offsetHeight) document.documentElement.style.setProperty("--tbh", el.offsetHeight + "px"); });
+  tbWatch.observe(el);
 }
 
 function toolbar(){
