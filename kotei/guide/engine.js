@@ -23,7 +23,7 @@ async function sleep(ms, token){
 
 const win = () => frame.contentWindow, doc = () => frame.contentDocument;
 function fit(){
-  const maxW = stage.parentElement.clientWidth, maxH = Math.max(360, innerHeight - 340);   // leave room for title, caption and buttons
+  const maxW = stage.parentElement.clientWidth, maxH = Math.max(420, innerHeight - 300);   // leave room for title, caption and buttons
   scale = Math.min(maxW / W, maxH / H, 1);
   stage.style.width = W * scale + "px"; stage.style.height = H * scale + "px";
   screen.style.width = W + "px"; screen.style.height = H + "px";
@@ -305,11 +305,13 @@ async function play(index, from = 0){
   W = L.phone ? 390 : 1280; H = L.phone ? 760 : 760;
   stage.classList.toggle("phone", !!L.phone);
   fit();
+  const y = scrollY;   // loading the app must not scroll this page
   try {
     await makeSnapshot(token);
     await loadFrame(L.hash, L.ready || ".chart-wrap .bar", token);
     await realSleep(500);
     if (token !== run) return;
+    scrollTo(0, y);
     placeCursor(W * .55, H * .55);
     loading.hidden = true;
     setStep(-1);

@@ -20,6 +20,9 @@
     key: i => [...mem.keys()][i] ?? null,
     get length(){ return mem.size; },
   };
+  const focus = HTMLElement.prototype.focus;   // focusing a field here must not scroll the tutorial page
+  HTMLElement.prototype.focus = function(o){ focus.call(this, { ...o, preventScroll: true }); };
+  new MutationObserver(() => document.querySelectorAll("[autofocus]").forEach(el => el.removeAttribute("autofocus"))).observe(document, { childList: true, subtree: true });
   const def = (o, k, v) => Object.defineProperty(o, k, { configurable: true, get: () => v });
   def(window, "localStorage", storage);
   def(window, "sessionStorage", storage);
