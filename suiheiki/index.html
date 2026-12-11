@@ -1,0 +1,1049 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black" />
+<meta name="apple-mobile-web-app-title" content="水平仪" />
+<meta name="theme-color" content="#050505" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<link rel="apple-touch-icon" sizes="152x152" href="apple-touch-icon-152.png" />
+<link rel="apple-touch-icon" sizes="167x167" href="apple-touch-icon-167.png" />
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
+<link rel="manifest" href="manifest.json" />
+<title>水平仪</title>
+<style>
+  :root{
+    --bg:#050505;
+    --text-primary:#f5f5f7;
+    --text-secondary:#8e8e93;
+    --text-tertiary:#57575b;
+    --ok:#30d158;
+    --warn:#ff9f0a;
+    --bad:#ff453a;
+    --hairline:#2c2c2e;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{
+    margin:0; padding:0; height:100%;
+    background:var(--bg);
+    color:var(--text-primary);
+    font-family:-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans", "Yu Gothic", "Helvetica Neue", sans-serif;
+    overscroll-behavior:none;
+    user-select:none;
+    -webkit-user-select:none;
+  }
+  body{
+    position:relative;
+    height:100vh; height:100dvh; width:100vw;
+    overflow:hidden;
+  }
+
+  /* ---------- Start / permission screen ---------- */
+  #startScreen{
+    position:fixed; inset:0;
+    background:var(--bg);
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:28px; padding:32px; text-align:center; z-index:30;
+    transition:opacity 260ms ease;
+  }
+  #startScreen.hidden{ opacity:0; pointer-events:none; }
+  .start-title{ font-size:22px; font-weight:600; letter-spacing:0.2px; color:var(--text-primary); }
+  .start-desc{ font-size:14px; line-height:1.6; color:var(--text-secondary); max-width:280px; }
+  .start-btn{
+    appearance:none; border:none;
+    background:var(--text-primary); color:#050505;
+    font-size:16px; font-weight:600;
+    padding:14px 40px; border-radius:100px; letter-spacing:0.2px;
+    transition:transform 150ms ease, opacity 150ms ease;
+  }
+  .start-btn:active{ opacity:0.75; transform:scale(0.96); }
+  .start-error{ font-size:13px; color:var(--bad); max-width:260px; line-height:1.6; display:none; }
+  .retry-btn{
+    appearance:none; border:1px solid var(--hairline);
+    background:transparent; color:var(--text-primary);
+    font-size:14px; padding:10px 28px; border-radius:100px; display:none;
+    transition:transform 150ms ease;
+  }
+  .retry-btn:active{ transform:scale(0.96); }
+
+  /* ---------- Shared mode-panel crossfade ---------- */
+  #app, #edgeFullscreen{
+    position:fixed; inset:0;
+    opacity:0; pointer-events:none;
+    transition:opacity 280ms ease, background-color 320ms ease;
+  }
+  #app.mode-active, #edgeFullscreen.mode-active{ opacity:1; pointer-events:auto; }
+
+  /* ---------- Portrait: flat 2-axis bubble mode ---------- */
+  #app{
+    display:flex; flex-direction:column; align-items:center;
+    justify-content:space-between;
+    padding:calc(env(safe-area-inset-top) + 14px) 20px calc(env(safe-area-inset-bottom) + 18px);
+    z-index:10;
+  }
+  header{ width:100%; text-align:center; flex:0 0 auto; }
+  header h1{ font-size:17px; font-weight:600; margin:0; color:var(--text-primary); letter-spacing:0.2px; }
+
+  main{
+    flex:1; width:100%; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:22px; min-height:0;
+  }
+
+  .gauge-wrap{
+    position:relative;
+    width:min(78vw, 56vh, 380px);
+    height:min(78vw, 56vh, 380px);
+    flex:0 0 auto;
+  }
+  svg.gauge{ width:100%; height:100%; display:block; overflow:visible; }
+  .bubble{ transition: fill 220ms ease, stroke 220ms ease, cx 110ms ease-out, cy 110ms ease-out; }
+  .bubble-glow{ transition: fill 220ms ease, opacity 220ms ease, cx 110ms ease-out, cy 110ms ease-out; }
+
+  .readout{ display:flex; gap:28px; align-items:baseline; justify-content:center; flex:0 0 auto; }
+  .axis-value{ display:flex; flex-direction:column; align-items:center; gap:4px; }
+  .axis-label{ font-size:12px; color:var(--text-tertiary); font-weight:500; }
+  .axis-num{
+    font-size:26px; font-weight:600; font-variant-numeric:tabular-nums;
+    color:var(--text-primary); letter-spacing:0.2px; min-width:104px; text-align:center;
+    transition:color 220ms ease;
+  }
+
+  .status{
+    display:flex; align-items:center; gap:8px;
+    font-size:15px; font-weight:600; color:var(--text-secondary);
+    transition:color 220ms ease; flex:0 0 auto;
+  }
+  .status-dot{
+    width:8px; height:8px; border-radius:50%;
+    background:var(--text-tertiary);
+    transition:background 220ms ease, box-shadow 220ms ease;
+  }
+
+  footer{ width:100%; display:flex; flex-direction:column; align-items:center; gap:14px; flex:0 0 auto; }
+  .precision-note{
+    font-size:11px; color:var(--text-tertiary); text-align:center;
+    max-width:320px; line-height:1.5;
+  }
+
+  /* ---------- Landscape: single-axis fullscreen horizon mode ---------- */
+  #edgeFullscreen{
+    display:flex; align-items:center; justify-content:center;
+    background:var(--bg);
+    z-index:12;
+    overflow:hidden;
+  }
+
+  .fs-horizon{
+    position:absolute;
+    top:50%; left:50%;
+    width:300vmax; height:300vmax;
+    margin-top:-150vmax; margin-left:-150vmax;
+    z-index:0;
+    transition:transform 160ms ease-out;
+  }
+  .fs-sky{ position:absolute; top:0; left:0; right:0; height:50%; background:rgba(255,255,255,0.045); }
+  .fs-ground{ position:absolute; bottom:0; left:0; right:0; height:50%; background:rgba(255,255,255,0.012); }
+  .fs-horizon-line{
+    position:absolute; top:50%; left:0; right:0; height:5px; margin-top:-2.5px;
+    background:var(--ok); transition:background 220ms ease;
+  }
+
+  .fs-qualified-overlay{
+    position:absolute; inset:0; z-index:1;
+    background:var(--ok); opacity:0; pointer-events:none;
+    transition:opacity 320ms ease;
+  }
+  .fs-qualified-overlay.show{ opacity:1; }
+
+  .fs-content{
+    position:relative; z-index:2;
+    display:flex; flex-direction:column; align-items:center; gap:min(4vmin,20px);
+    padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  .fs-number{
+    font-size:min(20vmin, 68px);
+    font-weight:700; font-variant-numeric:tabular-nums;
+    color:var(--text-primary); letter-spacing:0.2px;
+    transition:color 220ms ease;
+  }
+  .fs-status{
+    display:flex; align-items:center; gap:8px;
+    font-size:15px; font-weight:600; color:var(--text-secondary);
+    transition:color 220ms ease;
+  }
+
+  /* ---------- Corner controls (language + settings), always available ---------- */
+  .corner-controls{
+    position:fixed;
+    top:calc(env(safe-area-inset-top) + 10px);
+    right:calc(env(safe-area-inset-right) + 10px);
+    display:flex; gap:8px; z-index:90;
+  }
+  .corner-btn{
+    width:36px; height:36px; border-radius:50%;
+    background:rgba(255,255,255,0.08);
+    border:1px solid var(--hairline);
+    color:var(--text-primary);
+    font-size:13px; font-weight:600;
+    display:flex; align-items:center; justify-content:center;
+    -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px);
+    transition:transform 150ms ease, background 150ms ease;
+  }
+  .corner-btn:active{ transform:scale(0.9); background:rgba(255,255,255,0.16); }
+
+  /* ---------- Settings sheet (tolerance / qualify range) ---------- */
+  .settings-sheet{
+    position:fixed; inset:0; z-index:80;
+    background:rgba(0,0,0,0.5);
+    display:flex; align-items:flex-end; justify-content:center;
+    opacity:0; pointer-events:none;
+    transition:opacity 220ms ease;
+  }
+  .settings-sheet.active{ opacity:1; pointer-events:auto; }
+  .settings-card{
+    background:#141416;
+    border-top-left-radius:20px; border-top-right-radius:20px;
+    width:100%; max-width:420px;
+    padding:20px 20px calc(env(safe-area-inset-bottom) + 20px);
+    transform:translateY(24px);
+    transition:transform 260ms ease;
+  }
+  .settings-sheet.active .settings-card{ transform:translateY(0); }
+  .settings-title{ font-size:16px; font-weight:600; text-align:center; margin-bottom:4px; }
+  .settings-sub{ font-size:12px; color:var(--text-tertiary); text-align:center; margin-bottom:16px; }
+  .preset-row{ display:flex; gap:10px; margin-bottom:14px; }
+  .preset-chip{
+    flex:1; padding:12px 0; border-radius:100px;
+    border:1px solid var(--hairline); background:rgba(255,255,255,0.03);
+    color:var(--text-primary); font-size:14px; font-weight:600;
+    font-variant-numeric:tabular-nums;
+    transition:background 180ms ease, border-color 180ms ease, color 180ms ease, transform 120ms ease;
+  }
+  .preset-chip:active{ transform:scale(0.96); }
+  .preset-chip.active{ background:var(--ok); color:#04220f; border-color:var(--ok); }
+  .custom-row{ display:flex; gap:10px; margin-bottom:18px; }
+  #customInput{
+    flex:1; background:rgba(255,255,255,0.04); border:1px solid var(--hairline);
+    border-radius:12px; padding:10px 12px; color:var(--text-primary); font-size:15px;
+  }
+  #customApply{
+    padding:10px 20px; border-radius:12px; border:none;
+    background:var(--text-primary); color:#050505; font-weight:600; font-size:14px;
+    transition:transform 120ms ease;
+  }
+  #customApply:active{ transform:scale(0.96); }
+  #targetInput{
+    flex:1; background:rgba(255,255,255,0.04); border:1px solid var(--hairline);
+    border-radius:12px; padding:10px 12px; color:var(--text-primary); font-size:15px;
+  }
+  #targetApply{
+    padding:10px 20px; border-radius:12px; border:none;
+    background:var(--text-primary); color:#050505; font-weight:600; font-size:14px;
+  }
+  .target-readout{
+    display:flex; align-items:center; justify-content:center; gap:8px;
+    margin-top:-4px; font-size:12px; color:var(--text-secondary);
+    font-variant-numeric:tabular-nums;
+  }
+  .settings-close{
+    width:100%; padding:14px 0; border-radius:100px;
+    border:1px solid var(--hairline); background:transparent;
+    color:var(--text-primary); font-weight:600; font-size:15px;
+    transition:transform 120ms ease, background 150ms ease;
+  }
+  .settings-close:active{ transform:scale(0.98); background:rgba(255,255,255,0.05); }
+
+  @media (max-height:560px){ .precision-note{ display:none; } main{ gap:12px; } }
+</style>
+</head>
+<body>
+
+  <!-- Permission / start screen -->
+  <div id="startScreen">
+    <div class="start-title" id="tStartTitle">水平仪</div>
+    <div class="start-desc" id="tStartDesc">需要访问运动与方向传感器来测量倾角。所有数据仅在本机计算，不会上传。</div>
+    <button class="start-btn" id="startBtn">开始使用</button>
+    <div class="start-error" id="startError"></div>
+    <button class="retry-btn" id="retryBtn">重新请求权限</button>
+  </div>
+
+  <!-- Portrait: flat 2-axis bubble mode -->
+  <div id="app">
+    <header><h1 id="tAppTitle">水平仪</h1></header>
+
+    <main>
+      <div class="gauge-wrap">
+        <svg class="gauge" viewBox="0 0 300 300">
+          <defs>
+            <radialGradient id="bubbleGrad" cx="35%" cy="30%" r="70%">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0.55"/>
+            </radialGradient>
+          </defs>
+          <circle cx="150" cy="150" r="130" fill="none" stroke="#1c1c1e" stroke-width="1.5"/>
+          <circle cx="150" cy="150" r="92" fill="none" stroke="#141416" stroke-width="1"/>
+          <line x1="150" y1="26" x2="150" y2="46" stroke="#2c2c2e" stroke-width="2" stroke-linecap="round"/>
+          <line x1="150" y1="254" x2="150" y2="274" stroke="#2c2c2e" stroke-width="2" stroke-linecap="round"/>
+          <line x1="26" y1="150" x2="46" y2="150" stroke="#2c2c2e" stroke-width="2" stroke-linecap="round"/>
+          <line x1="254" y1="150" x2="274" y2="150" stroke="#2c2c2e" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="150" cy="150" r="34" fill="none" stroke="#2c2c2e" stroke-width="1.5" stroke-dasharray="2 5"/>
+          <circle id="bubbleGlow" class="bubble-glow" cx="150" cy="150" r="46" fill="#30d158" opacity="0.14"/>
+          <circle id="bubble" class="bubble" cx="150" cy="150" r="30" fill="url(#bubbleGrad)" stroke="#30d158" stroke-width="2.5"/>
+        </svg>
+      </div>
+
+      <div class="readout">
+        <div class="axis-value">
+          <span class="axis-label">X</span>
+          <span class="axis-num" id="valX">--.--°</span>
+        </div>
+        <div class="axis-value">
+          <span class="axis-label">Y</span>
+          <span class="axis-num" id="valY">--.--°</span>
+        </div>
+      </div>
+
+      <div class="status" id="statusRow">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="statusText">…</span>
+      </div>
+    </main>
+
+    <footer>
+      <div class="precision-note" id="tPrecisionNote">显示精度为 0.01°，实际测量精度取决于手机传感器、放置姿态与使用环境</div>
+    </footer>
+  </div>
+
+  <!-- Landscape: single-axis fullscreen horizon mode -->
+  <div id="edgeFullscreen">
+    <div class="fs-horizon" id="fsHorizon">
+      <div class="fs-sky"></div>
+      <div class="fs-ground"></div>
+      <div class="fs-horizon-line" id="fsLine"></div>
+    </div>
+    <div class="fs-qualified-overlay" id="fsQualifiedOverlay"></div>
+    <div class="fs-content">
+      <div class="fs-number" id="fsNumber">--.--°</div>
+      <div class="fs-status" id="fsStatusRow">
+        <span class="status-dot" id="fsStatusDot"></span>
+        <span id="fsStatusText">--</span>
+      </div>
+      <div class="target-readout" id="fsTargetReadout" style="display:none;">
+        <span id="fsTargetText"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Language + settings, always available -->
+  <div class="corner-controls">
+    <button class="corner-btn" id="viewModeBtn" title="切换气泡/水平线模式">⇄</button>
+    <button class="corner-btn" id="langBtn">中</button>
+    <button class="corner-btn" id="settingsBtn">⚙</button>
+  </div>
+
+  <div class="settings-sheet" id="settingsSheet">
+    <div class="settings-card">
+      <div class="settings-title" id="tSettingsTitle">合格范围</div>
+      <div class="settings-sub" id="tSettingsSub">±0.10°</div>
+      <div class="settings-title" id="tTargetTitle" style="margin-top:18px;">目标角度</div>
+      <div class="settings-sub" id="tTargetSub">当前：0.00°　目标：0.00°</div>
+      <div class="custom-row">
+        <input type="number" id="targetInput" step="0.01" min="-90" max="90" placeholder="角度（-90～90°）" />
+        <button id="targetApply">设定</button>
+      </div>
+      <div class="preset-row" id="presetRow">
+        <button class="preset-chip" data-value="0.1">±0.10°</button>
+        <button class="preset-chip" data-value="0.5">±0.50°</button>
+        <button class="preset-chip" data-value="1">±1.00°</button>
+      </div>
+      <div class="custom-row">
+        <input type="number" id="customInput" step="0.01" min="0.01" />
+        <button id="customApply">确定</button>
+      </div>
+      <button class="settings-close" id="settingsClose">完成</button>
+    </div>
+  </div>
+
+<script>
+(function(){
+  "use strict";
+
+  // ---------------------------------------------------------------
+  // i18n
+  // ---------------------------------------------------------------
+  var I18N = {
+    zh: {
+      appTitle: "水平仪",
+      startDesc: "需要访问运动与方向传感器来测量倾角。所有数据仅在本机计算，不会上传。",
+      startBtn: "开始使用",
+      permErrorMsg: "需要允许运动与方向访问权限才能使用水平仪。",
+      retryBtn: "重新请求权限",
+      unsupportedMsg: "此设备或浏览器不支持方向传感器。",
+      statusReading: "正在读取传感器…",
+      statusLevel: "水平",
+      statusSlight: "轻微倾斜",
+      statusTilted: "倾斜",
+      statusSignalLost: "信号丢失，请检查传感器权限",
+      precisionNote: "显示精度为 0.01°，实际测量精度取决于手机传感器、放置姿态与使用环境",
+      settingsTitle: "合格范围",
+      targetTitle: "目标角度",
+      targetSub: "当前：{current}　目标：{target}",
+      targetPlaceholder: "角度（-90～90°）",
+      targetApply: "设定",
+      targetReached: "目标达成",
+      targetDifference: "偏差 {value}",
+      customPlaceholder: "自定义",
+      customApply: "确定",
+      settingsClose: "完成"
+    },
+    ja: {
+      appTitle: "レベル",
+      startDesc: "傾きを測定するにはモーションと方向センサーへのアクセスが必要です。すべての計算は端末内で行われ、送信されることはありません。",
+      startBtn: "使ってみる",
+      permErrorMsg: "水平器を使うには、モーションと方向へのアクセスを許可してください。",
+      retryBtn: "権限を再リクエスト",
+      unsupportedMsg: "このデバイスまたはブラウザは方向センサーに対応していません。",
+      statusReading: "センサーを読み取り中…",
+      statusLevel: "水平",
+      statusSlight: "やや傾斜",
+      statusTilted: "傾斜",
+      statusSignalLost: "信号が失われました。センサー権限を確認してください",
+      precisionNote: "表示精度は0.01°ですが、実際の測定精度は端末のセンサー、設置姿勢、使用環境によって異なります。",
+      settingsTitle: "合格範囲",
+      targetTitle: "目標角度",
+      targetSub: "現在：{current}　目標：{target}",
+      targetPlaceholder: "角度（-90～90°）",
+      targetApply: "設定",
+      targetReached: "目標達成",
+      targetDifference: "差 {value}",
+      customPlaceholder: "カスタム",
+      customApply: "決定",
+      settingsClose: "完了"
+    },
+    en: {
+      appTitle: "Level",
+      startDesc: "Motion and orientation sensor access is needed to measure tilt. Everything is computed on your device and nothing is uploaded.",
+      startBtn: "Get Started",
+      permErrorMsg: "Motion & orientation access is required to use the level.",
+      retryBtn: "Request Again",
+      unsupportedMsg: "This device or browser doesn't support orientation sensors.",
+      statusReading: "Reading sensor…",
+      statusLevel: "Level",
+      statusSlight: "Slightly Tilted",
+      statusTilted: "Tilted",
+      statusSignalLost: "Signal lost — check sensor permission",
+      precisionNote: "Displayed to 0.01°, but real-world accuracy depends on your phone's sensors, placement, and environment.",
+      settingsTitle: "Tolerance",
+      targetTitle: "Target Angle",
+      targetSub: "Current: {current}　Target: {target}",
+      targetPlaceholder: "Angle (-90 to 90°)",
+      targetApply: "Set",
+      targetReached: "Target Reached",
+      targetDifference: "Difference {value}",
+      customPlaceholder: "Custom",
+      customApply: "Apply",
+      settingsClose: "Done"
+    }
+  };
+  var LANG_CYCLE = ["zh", "ja", "en"];
+  var LANG_SHORT = { zh: "中", ja: "日", en: "EN" };
+  var currentLang = detectDefaultLang();
+  var currentErrorKey = null; // tracks which error string is showing, so language switches re-translate it
+
+  function detectDefaultLang(){
+    try {
+      var saved = localStorage.getItem("digitalLevel.lang");
+      if (saved && I18N[saved]) return saved;
+    } catch (e) {}
+    var nav = (navigator.language || "").toLowerCase();
+    if (nav.indexOf("ja") === 0) return "ja";
+    if (nav.indexOf("zh") === 0) return "zh";
+    if (nav.indexOf("en") === 0) return "en";
+    return "zh";
+  }
+
+  function t(key){ return I18N[currentLang][key]; }
+
+  function setLanguage(lang){
+    if (!I18N[lang]) return;
+    currentLang = lang;
+    try { localStorage.setItem("digitalLevel.lang", lang); } catch (e) {}
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : (lang === "ja" ? "ja" : "en");
+    langBtn.textContent = LANG_SHORT[lang];
+
+    tStartTitle.textContent = t("appTitle");
+    tStartDesc.textContent = t("startDesc");
+    startBtn.textContent = t("startBtn");
+    retryBtn.textContent = t("retryBtn");
+    tAppTitle.textContent = t("appTitle");
+    tPrecisionNote.textContent = t("precisionNote");
+    tSettingsTitle.textContent = t("settingsTitle");
+    tTargetTitle.textContent = t("targetTitle");
+    targetApply.textContent = t("targetApply");
+    customApply.textContent = t("customApply");
+    settingsClose.textContent = t("settingsClose");
+    customInput.placeholder = t("customPlaceholder");
+    targetInput.placeholder = t("targetPlaceholder");
+    updateTargetUI();
+    if (!sensorActive) {
+      statusText.textContent = t("statusReading");
+      fsStatusText.textContent = t("statusReading");
+    }
+    if (currentErrorKey) {
+      startError.textContent = t(currentErrorKey);
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // Config
+  // ---------------------------------------------------------------
+  var GAUGE_MAX_DEG = 12;       // bubble reaches ring edge at this many degrees (portrait mode)
+  var GAUGE_RADIUS_PX = 92;     // matches the inner track circle radius in the SVG viewBox
+  var LINE_ROTATION_CLAMP_DEG = 45; // visual rotation clamp for the horizon (number itself is never clamped)
+  var SLIGHT_MULTIPLIER = 10;   // "slightly tilted" tier extends to threshold * this
+  var VIBRATE_MS = 35;
+
+  var MODE_FLAT = "flat";
+  var MODE_EDGE = "edge";
+
+  var qualifyThreshold = 0.10; // degrees; user-configurable "pass" tolerance
+  var targetAngle = 0;
+  var targetEnabled = false;
+
+  // ---------------------------------------------------------------
+  // DOM refs
+  // ---------------------------------------------------------------
+  var startScreen = document.getElementById("startScreen");
+  var startBtn = document.getElementById("startBtn");
+  var startError = document.getElementById("startError");
+  var retryBtn = document.getElementById("retryBtn");
+  var app = document.getElementById("app");
+  var edgeFullscreen = document.getElementById("edgeFullscreen");
+
+  var tStartTitle = document.getElementById("tStartTitle");
+  var tStartDesc = document.getElementById("tStartDesc");
+  var tAppTitle = document.getElementById("tAppTitle");
+  var tPrecisionNote = document.getElementById("tPrecisionNote");
+  var tSettingsTitle = document.getElementById("tSettingsTitle");
+  var tTargetTitle = document.getElementById("tTargetTitle");
+  var tTargetSub = document.getElementById("tTargetSub");
+  var targetInput = document.getElementById("targetInput");
+  var targetApply = document.getElementById("targetApply");
+
+  var bubble = document.getElementById("bubble");
+  var bubbleGlow = document.getElementById("bubbleGlow");
+  var valX = document.getElementById("valX");
+  var valY = document.getElementById("valY");
+  var statusDot = document.getElementById("statusDot");
+  var statusText = document.getElementById("statusText");
+
+  var fsHorizon = document.getElementById("fsHorizon");
+  var fsLine = document.getElementById("fsLine");
+  var fsQualifiedOverlay = document.getElementById("fsQualifiedOverlay");
+  var fsNumber = document.getElementById("fsNumber");
+  var fsStatusDot = document.getElementById("fsStatusDot");
+  var fsStatusText = document.getElementById("fsStatusText");
+  var fsTargetReadout = document.getElementById("fsTargetReadout");
+  var fsTargetText = document.getElementById("fsTargetText");
+
+  var viewModeBtn = document.getElementById("viewModeBtn");
+  var langBtn = document.getElementById("langBtn");
+  var settingsBtn = document.getElementById("settingsBtn");
+  var settingsSheet = document.getElementById("settingsSheet");
+  var settingsClose = document.getElementById("settingsClose");
+  var presetRow = document.getElementById("presetRow");
+  var presetChips = presetRow.querySelectorAll(".preset-chip");
+  var customInput = document.getElementById("customInput");
+  var customApply = document.getElementById("customApply");
+  var tSettingsSub = document.getElementById("tSettingsSub");
+
+  // ---------------------------------------------------------------
+  // State
+  // ---------------------------------------------------------------
+  var smoothRoll = 0, smoothPitch = 0, smoothInitialized = false;
+  var lastEventAt = 0;
+  var sensorActive = false;
+  var permissionGranted = false;
+  var currentMode = MODE_FLAT;
+  var renderedMode = null;
+  var prevQualified = { flat: false, edge: false };
+  var landscapeLockAttempted = false;
+
+  // currentView: which UI the user has chosen — "line" (single-axis horizon
+  // line, default, works the same way in portrait or landscape) or "bubble"
+  // (legacy two-axis flat panel), tucked behind the corner toggle button.
+  function loadViewMode(){
+    try {
+      var raw = localStorage.getItem("digitalLevel.viewMode");
+      if (raw === "bubble" || raw === "line") return raw;
+    } catch (e) {}
+    return "line";
+  }
+  function saveViewMode(){
+    try { localStorage.setItem("digitalLevel.viewMode", currentView); } catch (e) {}
+  }
+  var currentView = loadViewMode();
+
+  // ---------------------------------------------------------------
+  // Tolerance persistence
+  // ---------------------------------------------------------------
+  function loadThreshold(){
+    try {
+      var raw = localStorage.getItem("digitalLevel.threshold");
+      if (raw) {
+        var v = parseFloat(raw);
+        if (!isNaN(v) && v > 0) qualifyThreshold = v;
+      }
+    } catch (e) {}
+  }
+  function saveThreshold(){
+    try { localStorage.setItem("digitalLevel.threshold", String(qualifyThreshold)); } catch (e) {}
+  }
+  loadThreshold();
+  loadTarget();
+
+  function loadTarget(){
+    try {
+      var raw = localStorage.getItem("digitalLevel.targetAngle");
+      if (raw !== null) {
+        var v = parseFloat(raw);
+        if (!isNaN(v) && v >= -90 && v <= 90) {
+          targetAngle = v;
+          targetEnabled = Math.abs(v) > 1e-9;
+        }
+      }
+    } catch (e) {}
+  }
+
+  function saveTarget(){
+    try { localStorage.setItem("digitalLevel.targetAngle", String(targetAngle)); } catch (e) {}
+  }
+
+  function updateTargetUI(){
+    tTargetSub.textContent = t("targetSub")
+      .replace("{current}", fmt(smoothRoll))
+      .replace("{target}", fmt(targetAngle));
+    targetInput.value = targetEnabled ? targetAngle : "";
+  }
+
+  function refreshPresetUI(){
+    var matched = false;
+    for (var i = 0; i < presetChips.length; i++) {
+      var v = parseFloat(presetChips[i].getAttribute("data-value"));
+      var isActive = Math.abs(v - qualifyThreshold) < 1e-9;
+      presetChips[i].classList.toggle("active", isActive);
+      if (isActive) matched = true;
+    }
+    customInput.value = matched ? "" : qualifyThreshold;
+    tSettingsSub.textContent = "±" + qualifyThreshold.toFixed(2) + "°";
+  }
+
+  // ---------------------------------------------------------------
+  // Orientation angle (handles portrait / landscape / rotation)
+  // ---------------------------------------------------------------
+  function getScreenAngle(){
+    if (screen.orientation && typeof screen.orientation.angle === "number") {
+      return screen.orientation.angle;
+    }
+    if (typeof window.orientation === "number") {
+      return window.orientation;
+    }
+    return 0;
+  }
+
+  function isLandscapeNow(){
+    if (screen.orientation && typeof screen.orientation.angle === "number") {
+      var a = ((screen.orientation.angle % 360) + 360) % 360;
+      return a === 90 || a === 270;
+    }
+    return window.innerWidth > window.innerHeight;
+  }
+
+  // ---------------------------------------------------------------
+  // Tilt math
+  //
+  // beta/gamma alone (the old approach) are Euler-style angles that are
+  // *coupled*: tilting the device around one physical axis can distort
+  // the other angle's value once you're not near the flat/upright
+  // reference, which is exactly what caused the "front-back tilt makes
+  // the landscape reading jump around" bug. To avoid that, we instead
+  // reconstruct the device's gravity vector (independent of alpha, the
+  // compass heading, since alpha rotates about the gravity axis itself
+  // and can't change gravity's own components) and decompose *that*
+  // into roll/pitch using atan2 with a combined denominator. This keeps
+  // roll and pitch properly independent of one another at any tilt.
+  // ---------------------------------------------------------------
+  function computeGravity(beta, gamma){
+    var b = beta * Math.PI / 180;
+    var g = gamma * Math.PI / 180;
+    return {
+      x: -Math.cos(b) * Math.sin(g),
+      y: Math.sin(b),
+      z: Math.cos(b) * Math.cos(g)
+    };
+  }
+
+  // Rotates the gravity vector's x/y components by the current screen
+  // angle so "roll" always means left-right *as currently displayed*,
+  // and "pitch" always means front-back as currently displayed.
+  function computeScreenRollPitch(gv, screenAngleDeg){
+    var a = screenAngleDeg * Math.PI / 180;
+    var cos = Math.cos(a), sin = Math.sin(a);
+    var sx = gv.x * cos + gv.y * sin;
+    var sy = -gv.x * sin + gv.y * cos;
+    var roll = Math.atan2(sx, Math.sqrt(sy * sy + gv.z * gv.z)) * 180 / Math.PI;
+    var pitch = Math.atan2(sy, Math.sqrt(sx * sx + gv.z * gv.z)) * 180 / Math.PI;
+    return { roll: roll, pitch: pitch };
+  }
+
+  // ---------------------------------------------------------------
+  // Adaptive smoothing (EMA with variable alpha):
+  // large, fast changes are followed quickly; small jitter is damped.
+  // ---------------------------------------------------------------
+  function updateSmoothed(rawRoll, rawPitch){
+    if (!smoothInitialized) {
+      smoothRoll = rawRoll; smoothPitch = rawPitch; smoothInitialized = true;
+      return;
+    }
+    var d = Math.max(Math.abs(rawRoll - smoothRoll), Math.abs(rawPitch - smoothPitch));
+    var alpha;
+    if (d > 1.5) alpha = 0.55;
+    else if (d > 0.3) alpha = 0.25;
+    else alpha = 0.12;
+    smoothRoll += alpha * (rawRoll - smoothRoll);
+    smoothPitch += alpha * (rawPitch - smoothPitch);
+  }
+
+  function fmt(n){
+    var v = Math.round(n * 100) / 100;
+    if (Object.is(v, -0)) v = 0;
+    var s = v.toFixed(2);
+    if (v > 0) s = "+" + s;
+    return s + "°";
+  }
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function statusFor(maxDev){
+    if (maxDev <= qualifyThreshold) return { color: "var(--ok)", labelKey: "statusLevel", isLevel: true };
+    if (maxDev <= qualifyThreshold * SLIGHT_MULTIPLIER) return { color: "var(--warn)", labelKey: "statusSlight", isLevel: false };
+    return { color: "var(--bad)", labelKey: "statusTilted", isLevel: false };
+  }
+
+  function maybeVibrate(mode, isLevel){
+    if (isLevel && !prevQualified[mode]) {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        try { navigator.vibrate(VIBRATE_MS); } catch (e) {}
+      }
+    }
+    prevQualified[mode] = isLevel;
+  }
+
+  // ---------------------------------------------------------------
+  // Best-effort landscape lock. Not supported on iOS Safari at all;
+  // on browsers that do support it, the Fullscreen + Orientation Lock
+  // APIs both require a genuine user gesture, so this is only attempted
+  // from an actual tap inside the fullscreen view (see click handler
+  // below), and failures are silently ignored either way.
+  // ---------------------------------------------------------------
+  function tryLockLandscape(){
+    if (!(screen.orientation && typeof screen.orientation.lock === "function")) return;
+    var fsPromise;
+    if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+      fsPromise = document.documentElement.requestFullscreen().catch(function(){});
+    } else {
+      fsPromise = Promise.resolve();
+    }
+    fsPromise.then(function(){
+      screen.orientation.lock("landscape").catch(function(){});
+    });
+  }
+
+  function tryUnlockOrientation(){
+    if (screen.orientation && typeof screen.orientation.unlock === "function") {
+      try { screen.orientation.unlock(); } catch (e) {}
+    }
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(function(){});
+    }
+  }
+
+  // ---------------------------------------------------------------
+  // Main render loop
+  // ---------------------------------------------------------------
+  function render(){
+    requestAnimationFrame(render);
+    if (!sensorActive) return;
+
+    currentMode = currentView === "line" ? MODE_EDGE : MODE_FLAT;
+
+    if (currentMode !== renderedMode) {
+      app.classList.toggle("mode-active", currentMode === MODE_FLAT);
+      edgeFullscreen.classList.toggle("mode-active", currentMode === MODE_EDGE);
+      if (currentMode === MODE_EDGE) {
+        landscapeLockAttempted = false;
+      } else {
+        tryUnlockOrientation();
+      }
+      renderedMode = currentMode;
+    }
+
+    if (currentMode === MODE_FLAT) {
+      updateTargetUI();
+      valX.textContent = fmt(smoothRoll);
+      valY.textContent = fmt(smoothPitch);
+
+      var px = clamp(smoothRoll / GAUGE_MAX_DEG, -1, 1) * GAUGE_RADIUS_PX;
+      var py = clamp(smoothPitch / GAUGE_MAX_DEG, -1, 1) * GAUGE_RADIUS_PX;
+      bubble.setAttribute("cx", 150 + px);
+      bubble.setAttribute("cy", 150 + py);
+      bubbleGlow.setAttribute("cx", 150 + px);
+      bubbleGlow.setAttribute("cy", 150 + py);
+
+      var maxDev = Math.max(Math.abs(smoothRoll), Math.abs(smoothPitch));
+      var s = statusFor(maxDev);
+      var label = (s.isLevel ? "✓ " : "") + t(s.labelKey);
+
+      if (s.isLevel) {
+        app.style.backgroundColor = "var(--ok)";
+        statusText.style.color = "#ffffff";
+        valX.style.color = "#ffffff";
+        valY.style.color = "#ffffff";
+        statusDot.style.background = "#ffffff";
+        statusDot.style.boxShadow = "none";
+        bubble.style.stroke = "#ffffff";
+        bubbleGlow.style.fill = "#ffffff";
+      } else {
+        app.style.backgroundColor = "var(--bg)";
+        statusText.style.color = s.color;
+        valX.style.color = "var(--text-primary)";
+        valY.style.color = "var(--text-primary)";
+        statusDot.style.background = s.color;
+        statusDot.style.boxShadow = "0 0 8px " + s.color;
+        bubble.style.stroke = s.color;
+        bubbleGlow.style.fill = s.color;
+      }
+      statusText.textContent = label;
+      maybeVibrate(MODE_FLAT, s.isLevel);
+    } else {
+      var edgeDeviation = targetEnabled ? (smoothRoll - targetAngle) : smoothRoll;
+
+      // 修正横屏水平线方向：取反，使视觉上的水平线与实际倾斜方向一致。
+      // 目标模式下，水平线表示“当前角度相对目标角度”的偏差。
+      // 竖屏时修正水平线视觉方向；横屏保持原来的方向。
+      // iPhone 的屏幕坐标在竖屏与横屏下方向不同，因此分别处理。
+      var isLandscape = isLandscapeNow();
+      var rot = clamp((isLandscape ? -1 : 1) * edgeDeviation,
+                      -LINE_ROTATION_CLAMP_DEG, LINE_ROTATION_CLAMP_DEG);
+      fsHorizon.style.transform = "rotate(" + rot + "deg)";
+
+      fsNumber.textContent = targetEnabled ? fmt(edgeDeviation) : fmt(smoothRoll);
+      fsTargetReadout.style.display = targetEnabled ? "flex" : "none";
+      fsTargetText.textContent = t("targetSub")
+        .replace("{current}", fmt(smoothRoll))
+        .replace("{target}", fmt(targetAngle));
+
+      var s2 = statusFor(Math.abs(edgeDeviation));
+      var label2;
+      if (targetEnabled) {
+        label2 = s2.isLevel
+          ? "✓ " + t("targetReached")
+          : t("targetDifference").replace("{value}", fmt(edgeDeviation));
+      } else {
+        label2 = (s2.isLevel ? "✓ " : "") + t(s2.labelKey);
+      }
+
+      if (s2.isLevel) {
+        fsQualifiedOverlay.classList.add("show");
+        fsNumber.style.color = "#ffffff";
+        fsStatusText.style.color = "#ffffff";
+        fsStatusDot.style.background = "#ffffff";
+        fsStatusDot.style.boxShadow = "none";
+      } else {
+        fsQualifiedOverlay.classList.remove("show");
+        fsNumber.style.color = "var(--text-primary)";
+        fsStatusText.style.color = s2.color;
+        fsStatusDot.style.background = s2.color;
+        fsStatusDot.style.boxShadow = "0 0 8px " + s2.color;
+        fsLine.style.background = s2.color;
+      }
+      fsStatusText.textContent = label2;
+      maybeVibrate(MODE_EDGE, s2.isLevel);
+    }
+  }
+  requestAnimationFrame(render);
+
+  // ---------------------------------------------------------------
+  // Sensor wiring
+  // ---------------------------------------------------------------
+  function onOrientation(e){
+    if (e.beta === null || e.gamma === null) return;
+    lastEventAt = Date.now();
+    var angle = getScreenAngle();
+    var gv = computeGravity(e.beta, e.gamma);
+    var rp = computeScreenRollPitch(gv, angle);
+    updateSmoothed(rp.roll, rp.pitch);
+    if (!sensorActive) sensorActive = true;
+  }
+
+  function startListening(){
+    window.addEventListener("deviceorientation", onOrientation, true);
+  }
+  function stopListening(){
+    window.removeEventListener("deviceorientation", onOrientation, true);
+  }
+
+  // ---------------------------------------------------------------
+  // Permission flow (iOS 13+ requires an explicit user gesture)
+  // ---------------------------------------------------------------
+  function needsExplicitPermission(){
+    return typeof DeviceOrientationEvent !== "undefined" &&
+      typeof DeviceOrientationEvent.requestPermission === "function";
+  }
+
+  function showApp(){
+    permissionGranted = true;
+    startScreen.classList.add("hidden");
+    if (currentView === "line") {
+      edgeFullscreen.classList.add("mode-active");
+      currentMode = renderedMode = MODE_EDGE;
+    } else {
+      app.classList.add("mode-active");
+      currentMode = renderedMode = MODE_FLAT;
+    }
+    startListening();
+  }
+
+  function showPermissionError(){
+    currentErrorKey = "permErrorMsg";
+    startError.textContent = t("permErrorMsg");
+    startError.style.display = "block";
+    retryBtn.style.display = "inline-block";
+    startBtn.style.display = "none";
+  }
+
+  function requestAndStart(){
+    startError.style.display = "none";
+    if (!needsExplicitPermission()) {
+      if (typeof DeviceOrientationEvent === "undefined") {
+        currentErrorKey = "unsupportedMsg";
+        startError.textContent = t("unsupportedMsg");
+        startError.style.display = "block";
+        return;
+      }
+      showApp();
+      return;
+    }
+    DeviceOrientationEvent.requestPermission()
+      .then(function(result){
+        if (result === "granted") showApp();
+        else showPermissionError();
+      })
+      .catch(function(){ showPermissionError(); });
+  }
+
+  startBtn.addEventListener("click", requestAndStart);
+  retryBtn.addEventListener("click", requestAndStart);
+
+  // ---------------------------------------------------------------
+  // Landscape tap: opportunistic best-effort orientation lock
+  // ---------------------------------------------------------------
+  edgeFullscreen.addEventListener("click", function(){
+    if (!landscapeLockAttempted && isLandscapeNow()) {
+      landscapeLockAttempted = true;
+      tryLockLandscape();
+    }
+  });
+
+  // ---------------------------------------------------------------
+  // View toggle (default: single-axis line; bubble is a hidden extra)
+  // ---------------------------------------------------------------
+  viewModeBtn.addEventListener("click", function(){
+    currentView = currentView === "line" ? "bubble" : "line";
+    saveViewMode();
+  });
+
+  // ---------------------------------------------------------------
+  // Language switcher
+  // ---------------------------------------------------------------
+  langBtn.addEventListener("click", function(){
+    var idx = LANG_CYCLE.indexOf(currentLang);
+    var next = LANG_CYCLE[(idx + 1) % LANG_CYCLE.length];
+    setLanguage(next);
+  });
+
+  // ---------------------------------------------------------------
+  // Tolerance settings sheet
+  // ---------------------------------------------------------------
+  settingsBtn.addEventListener("click", function(){
+    refreshPresetUI();
+    updateTargetUI();
+    settingsSheet.classList.add("active");
+  });
+  settingsClose.addEventListener("click", function(){
+    settingsSheet.classList.remove("active");
+  });
+  settingsSheet.addEventListener("click", function(ev){
+    if (ev.target === settingsSheet) settingsSheet.classList.remove("active");
+  });
+  for (var ci = 0; ci < presetChips.length; ci++) {
+    presetChips[ci].addEventListener("click", function(ev){
+      var v = parseFloat(ev.currentTarget.getAttribute("data-value"));
+      if (!isNaN(v) && v > 0) {
+        qualifyThreshold = v;
+        saveThreshold();
+        refreshPresetUI();
+      }
+    });
+  }
+  customApply.addEventListener("click", function(){
+    var v = parseFloat(customInput.value);
+    if (!isNaN(v) && v > 0) {
+      qualifyThreshold = v;
+      saveThreshold();
+      refreshPresetUI();
+    }
+  });
+
+  targetApply.addEventListener("click", function(){
+    var v = parseFloat(targetInput.value);
+    if (!isNaN(v) && v >= -90 && v <= 90) {
+      targetAngle = Math.round(v * 100) / 100;
+      targetEnabled = Math.abs(targetAngle) > 1e-9;
+      saveTarget();
+      updateTargetUI();
+      settingsSheet.classList.remove("active");
+      prevQualified.edge = false;
+    }
+  });
+
+  // If sensor events stop arriving (e.g. tab backgrounded), reflect that
+  // instead of freezing on stale numbers.
+  setInterval(function(){
+    if (sensorActive && Date.now() - lastEventAt > 2000) {
+      var msg = t("statusSignalLost");
+      statusText.textContent = msg;
+      statusText.style.color = "var(--text-secondary)";
+      fsStatusText.textContent = msg;
+      fsStatusText.style.color = "var(--text-secondary)";
+    }
+  }, 1000);
+
+  document.addEventListener("visibilitychange", function(){
+    if (document.hidden) stopListening();
+    else if (permissionGranted) startListening();
+  });
+
+  // ---------------------------------------------------------------
+  // Init
+  // ---------------------------------------------------------------
+  setLanguage(currentLang);
+  refreshPresetUI();
+})();
+</script>
+<script src="../appnav.js" defer></script>
+</body>
+</html>

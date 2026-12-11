@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f2a24"/><stop offset="1" stop-color="#0a0f0c"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd84d"/><stop offset="1" stop-color="#f2a900"/>
+    </linearGradient>
+    <linearGradient id="vial" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b8f5a0"/><stop offset="1" stop-color="#4cc95a"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <!-- level tool body -->
+  <rect x="36" y="186" width="440" height="140" rx="26" fill="url(#body)"/>
+  <rect x="36" y="186" width="440" height="20" rx="10" fill="#fff" opacity="0.25"/>
+  <circle cx="84" cy="256" r="16" fill="#1f2a24" opacity="0.85"/>
+  <circle cx="428" cy="256" r="16" fill="#1f2a24" opacity="0.85"/>
+  <!-- vial window -->
+  <rect x="146" y="212" width="220" height="88" rx="44" fill="#1f2a24"/>
+  <rect x="156" y="222" width="200" height="68" rx="34" fill="url(#vial)"/>
+  <!-- bubble -->
+  <ellipse cx="256" cy="248" rx="34" ry="20" fill="#fff" opacity="0.95"/>
+  <!-- center marks -->
+  <rect x="212" y="218" width="6" height="76" rx="3" fill="#1f2a24"/>
+  <rect x="294" y="218" width="6" height="76" rx="3" fill="#1f2a24"/>
+</svg>
