@@ -8,6 +8,7 @@
     { name: 'ホーム', url: HOME, icon: HOME + 'logo-square.png' },
     { name: '予定List', url: YOTEI, icon: YOTEI + 'icon.svg' },
     { name: '現場工程表', url: KOTEI, icon: KOTEI + 'icon.svg' },
+    { name: '足場点検', url: 'https://asanuma-apps.github.io/ashiba/', icon: 'https://asanuma-apps.github.io/ashiba/icon.svg' },
     { name: '水準測量野帳', url: HOME + 'suijun-log/', icon: HOME + 'suijun-log/icon.svg' },
     { name: '生コン打設', url: HOME + 'namakon-log/', icon: HOME + 'namakon-log/icon.svg' },
     { name: '工事写真 自動整理', url: HOME + 'koji-shashin/', icon: HOME + 'icon-photo.svg' },
