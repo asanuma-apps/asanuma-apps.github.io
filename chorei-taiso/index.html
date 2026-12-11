@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="朝礼体操">
+<meta name="theme-color" content="#f7f5f0">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="apple-touch-icon" sizes="152x152" href="apple-touch-icon-152.png">
+<link rel="apple-touch-icon" sizes="167x167" href="apple-touch-icon-167.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="manifest" href="manifest.json">
+<title>朝礼体操</title>
+<style>
+  :root{
+    --ink:#1c1c1a;
+    --paper:#f7f5f0;
+    --line:#d8d4c8;
+    --accent:#2f5d50;
+    --accent-soft:#e4ece8;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  body{
+    margin:0;
+    background:var(--paper);
+    color:var(--ink);
+    font-family:"Hiragino Sans GB","PingFang SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:24px;
+  }
+
+  .card{
+    width:100%;
+    max-width:360px;
+    text-align:center;
+  }
+
+  .header{
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    gap:10px;
+    margin-bottom:48px;
+  }
+  .header .emoji{ font-size:28px; }
+  .header h1{
+    margin:0;
+    font-size:22px;
+    font-weight:600;
+    letter-spacing:.02em;
+  }
+
+  .play-wrap{
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    margin-bottom:36px;
+  }
+
+  .play-btn{
+    width:112px;
+    height:112px;
+    border-radius:50%;
+    border:none;
+    background:var(--ink);
+    color:var(--paper);
+    cursor:pointer;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    transition:transform .15s ease, background .2s ease;
+    box-shadow:0 6px 18px rgba(28,28,26,0.18);
+  }
+  .play-btn.playing{ background:var(--accent); }
+  .play-btn:active{ transform:scale(0.95); }
+  .play-btn:disabled{
+    background:var(--line);
+    box-shadow:none;
+    cursor:not-allowed;
+  }
+  .play-btn svg{ width:44px; height:44px; }
+
+  .play-label{
+    margin-top:14px;
+    font-size:14px;
+    color:#6b6a63;
+    letter-spacing:.03em;
+  }
+
+  .seek-row{
+    display:flex;
+    align-items:center;
+    gap:10px;
+    margin-bottom:8px;
+  }
+
+  .seek-row span{
+    font-size:12px;
+    color:#8b8a82;
+    font-variant-numeric:tabular-nums;
+    width:38px;
+    flex-shrink:0;
+  }
+  .seek-row span:last-child{ text-align:right; }
+
+  input[type=range]{
+    -webkit-appearance:none;
+    appearance:none;
+    flex:1;
+    height:4px;
+    border-radius:999px;
+    background:var(--line);
+    outline:none;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;
+    width:14px;
+    height:14px;
+    border-radius:50%;
+    background:var(--ink);
+    cursor:pointer;
+    transition:background .15s ease;
+  }
+  input[type=range]::-moz-range-thumb{
+    width:14px;
+    height:14px;
+    border:none;
+    border-radius:50%;
+    background:var(--ink);
+    cursor:pointer;
+  }
+  input[type=range]:disabled::-webkit-slider-thumb{ background:var(--line); }
+
+  .filename{
+    font-size:12px;
+    color:#9a9890;
+    margin:28px 0 6px;
+    word-break:break-all;
+  }
+
+  .footer{
+    display:flex;
+    justify-content:center;
+  }
+
+  .upload-label{
+    font-size:12px;
+    color:var(--accent);
+    cursor:pointer;
+    padding:6px 4px;
+  }
+  .upload-label:hover{ text-decoration:underline; }
+
+  input[type=file]{ display:none; }
+  .reset-btn{ background:none; border:none; font-family:inherit; margin-left:16px; }
+  .reset-btn[hidden]{ display:none; }
+
+  .status{
+    margin-top:10px;
+    font-size:12px;
+    color:#b3543f;
+    min-height:16px;
+  }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <div class="header">
+    <span class="emoji">🎵</span>
+    <h1>朝礼体操</h1>
+  </div>
+
+  <div class="play-wrap">
+    <button class="play-btn" id="playBtn" disabled>
+      <svg id="playIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+    </button>
+    <div class="play-label" id="playLabel">点击播放</div>
+  </div>
+
+  <div class="seek-row">
+    <span id="curTime">00:00</span>
+    <input type="range" id="seekBar" min="0" max="1000" value="0" step="1" disabled>
+    <span id="durTime">00:00</span>
+  </div>
+
+  <div class="filename" id="filename">ラジオ体操第1</div>
+  <div class="footer">
+    <label class="upload-label" for="fileInput" id="uploadLabel">更换音频文件</label>
+    <button type="button" class="upload-label reset-btn" id="resetBtn" hidden>恢复默认音频</button>
+    <input type="file" id="fileInput" accept="audio/*,.aac,.m4a,.mp3,.wav,.ogg,.flac">
+  </div>
+  <div class="status" id="status"></div>
+</div>
+
+<audio id="audio"></audio>
+
+<script>
+  const audio = document.getElementById('audio');
+  const playBtn = document.getElementById('playBtn');
+  const playIcon = document.getElementById('playIcon');
+  const playLabel = document.getElementById('playLabel');
+  const fileInput = document.getElementById('fileInput');
+  const uploadLabel = document.getElementById('uploadLabel');
+  const filenameEl = document.getElementById('filename');
+  const statusEl = document.getElementById('status');
+  const seekBar = document.getElementById('seekBar');
+  const curTimeEl = document.getElementById('curTime');
+  const durTimeEl = document.getElementById('durTime');
+
+  const ICON_PLAY = '<path d="M8 5v14l11-7z"/>';
+  const ICON_PAUSE = '<path d="M7 5h4v14H7zM13 5h4v14h-4z"/>';
+  const SEEK_MAX = 1000;
+
+  // 播放模式：'element' 走原生 <audio> 标签，'webaudio' 走解码播放（用于原生标签无法直接播放的原始 AAC 等）
+  let mode = null;
+  let currentDataUrl = null;
+  let isSeeking = false;
+
+  let audioCtx = null;
+  let audioBuffer = null;
+  let sourceNode = null;
+  let startedAt = 0;
+  let pausedAt = 0;
+  let waPlaying = false;
+  let manualStop = false;
+  let rafId = null;
+
+  function fmt(s){
+    if(!isFinite(s)) return "00:00";
+    const m = Math.floor(s/60).toString().padStart(2,'0');
+    const sec = Math.floor(s%60).toString().padStart(2,'0');
+    return m+":"+sec;
+  }
+
+  function setPlayingUI(isPlaying){
+    playIcon.innerHTML = isPlaying ? ICON_PAUSE : ICON_PLAY;
+    playBtn.classList.toggle('playing', isPlaying);
+    playLabel.textContent = isPlaying ? '暂停' : '点击播放';
+  }
+
+  function resetDisplay(duration){
+    if(!isSeeking) seekBar.value = 0;
+    curTimeEl.textContent = fmt(0);
+    durTimeEl.textContent = fmt(duration || 0);
+  }
+
+  function updateSeekUI(current, duration){
+    if(isSeeking) return;
+    seekBar.value = duration ? (current/duration)*SEEK_MAX : 0;
+    curTimeEl.textContent = fmt(current);
+    durTimeEl.textContent = fmt(duration);
+  }
+
+  function mimeFromName(name){
+    const ext = (name || '').split('.').pop().toLowerCase();
+    const map = {
+      aac: 'audio/aac',
+      m4a: 'audio/mp4',
+      mp3: 'audio/mpeg',
+      wav: 'audio/wav',
+      ogg: 'audio/ogg',
+      flac: 'audio/flac'
+    };
+    return map[ext] || '';
+  }
+
+  function dataUrlToArrayBuffer(dataUrl){
+    const base64 = dataUrl.split(',')[1];
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for(let i=0;i<binary.length;i++) bytes[i] = binary.charCodeAt(i);
+    return bytes.buffer;
+  }
+
+  // ---------- element 模式 ----------
+  audio.addEventListener('play', () => { if(mode==='element') setPlayingUI(true); });
+  audio.addEventListener('pause', () => { if(mode==='element') setPlayingUI(false); });
+
+  audio.addEventListener('timeupdate', () => {
+    if(mode!=='element') return;
+    updateSeekUI(audio.currentTime, audio.duration);
+  });
+
+  audio.addEventListener('loadedmetadata', () => {
+    if(mode!=='element') return;
+    playBtn.disabled = false;
+    seekBar.disabled = false;
+    statusEl.textContent = '';
+    resetDisplay(audio.duration);
+  });
+
+  audio.addEventListener('ended', () => {
+    if(mode!=='element') return;
+    audio.currentTime = 0;
+    setPlayingUI(false);
+    resetDisplay(audio.duration);
+  });
+
+  audio.addEventListener('error', () => {
+    if(mode === 'element' && currentDataUrl){
+      // 该格式（如原始 AAC）浏览器标签无法直接播放，改用解码播放
+      mode = 'webaudio';
+      prepareWebAudio(currentDataUrl);
+    }
+  });
+
+  // ---------- webaudio 模式（用于原生标签无法直接播放的音频，如原始 .aac） ----------
+  function prepareWebAudio(dataUrl){
+    statusEl.textContent = '正在准备音频…';
+    playBtn.disabled = true;
+    seekBar.disabled = true;
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const arrayBuffer = dataUrlToArrayBuffer(dataUrl);
+    audioCtx.decodeAudioData(arrayBuffer, (buffer) => {
+      audioBuffer = buffer;
+      pausedAt = 0;
+      waPlaying = false;
+      playBtn.disabled = false;
+      seekBar.disabled = false;
+      statusEl.textContent = '';
+      resetDisplay(buffer.duration);
+    }, () => {
+      statusEl.textContent = '无法播放该音频格式，请更换文件';
+      playBtn.disabled = true;
+      seekBar.disabled = true;
+    });
+  }
+
+  function playWebAudio(){
+    if(!audioBuffer) return;
+    sourceNode = audioCtx.createBufferSource();
+    sourceNode.buffer = audioBuffer;
+    sourceNode.connect(audioCtx.destination);
+    manualStop = false;
+    sourceNode.onended = () => {
+      if(manualStop) return;
+      waPlaying = false;
+      pausedAt = 0;
+      setPlayingUI(false);
+      cancelAnimationFrame(rafId);
+      resetDisplay(audioBuffer.duration);
+    };
+    sourceNode.start(0, pausedAt);
+    startedAt = audioCtx.currentTime - pausedAt;
+    waPlaying = true;
+    setPlayingUI(true);
+    updateWebAudioProgress();
+  }
+
+  function pauseWebAudio(){
+    if(!sourceNode) return;
+    manualStop = true;
+    pausedAt = audioCtx.currentTime - startedAt;
+    try{ sourceNode.stop(); }catch(e){}
+    sourceNode.disconnect();
+    waPlaying = false;
+    setPlayingUI(false);
+    cancelAnimationFrame(rafId);
+  }
+
+  function seekWebAudio(targetTime){
+    const wasPlaying = waPlaying;
+    if(sourceNode){
+      manualStop = true;
+      try{ sourceNode.stop(); }catch(e){}
+      sourceNode.disconnect();
+    }
+    pausedAt = Math.max(0, Math.min(targetTime, audioBuffer.duration));
+    waPlaying = false;
+    cancelAnimationFrame(rafId);
+    if(wasPlaying){
+      playWebAudio();
+    } else {
+      curTimeEl.textContent = fmt(pausedAt);
+    }
+  }
+
+  function updateWebAudioProgress(){
+    if(!waPlaying) return;
+    const elapsed = audioCtx.currentTime - startedAt;
+    const dur = audioBuffer.duration;
+    updateSeekUI(Math.min(elapsed, dur), dur);
+    rafId = requestAnimationFrame(updateWebAudioProgress);
+  }
+
+  // ---------- 播放 / 暂停 ----------
+  playBtn.addEventListener('click', () => {
+    if(mode === 'element'){
+      if(audio.paused) audio.play(); else audio.pause();
+    } else if(mode === 'webaudio'){
+      if(waPlaying) pauseWebAudio(); else playWebAudio();
+    }
+  });
+
+  // ---------- 进度条拖动 ----------
+  seekBar.addEventListener('input', () => {
+    isSeeking = true;
+    const duration = mode === 'element' ? audio.duration : (audioBuffer ? audioBuffer.duration : 0);
+    const target = (seekBar.value / SEEK_MAX) * (duration || 0);
+    curTimeEl.textContent = fmt(target);
+  });
+
+  seekBar.addEventListener('change', () => {
+    const duration = mode === 'element' ? audio.duration : (audioBuffer ? audioBuffer.duration : 0);
+    const target = (seekBar.value / SEEK_MAX) * (duration || 0);
+    if(mode === 'element'){
+      audio.currentTime = target;
+    } else if(mode === 'webaudio'){
+      seekWebAudio(target);
+    }
+    isSeeking = false;
+  });
+
+  // ---------- 加载音频 ----------
+  function loadAudioFromDataUrl(dataUrl, name){
+    currentDataUrl = dataUrl;
+    filenameEl.textContent = name || "已加载音频";
+    uploadLabel.textContent = "更换音频文件";
+    statusEl.textContent = '';
+    playBtn.disabled = true;
+    seekBar.disabled = true;
+
+    const mime = mimeFromName(name);
+    const support = mime ? audio.canPlayType(mime) : audio.canPlayType('audio/mpeg');
+
+    if(support){
+      mode = 'element';
+      audio.src = dataUrl;
+      audio.load();
+    } else {
+      mode = 'webaudio';
+      prepareWebAudio(dataUrl);
+    }
+  }
+
+  // ---------- 内置音频 ----------
+  const BUILTIN_SRC = 'taiso1.m4a';
+  const BUILTIN_NAME = 'ラジオ体操第1';
+  const resetBtn = document.getElementById('resetBtn');
+
+  // 整个下载后用 blob 播放：有些托管不支持分段读取 (Range)，iPhone 会因此无法播放
+  let builtinUrl = null;
+  async function loadBuiltin(){
+    if(sourceNode && waPlaying) pauseWebAudio();
+    audio.pause();
+    currentDataUrl = null;
+    mode = 'element';
+    filenameEl.textContent = BUILTIN_NAME;
+    resetBtn.hidden = true;
+    setPlayingUI(false);
+    playBtn.disabled = true;
+    seekBar.disabled = true;
+    statusEl.textContent = '正在准备音频…';
+    try{
+      if(!builtinUrl){
+        const res = await fetch(BUILTIN_SRC);
+        if(res.status === 404){
+          if(!currentDataUrl){
+            filenameEl.textContent = '尚未选择音频';
+            uploadLabel.textContent = '选择音频文件';
+            statusEl.textContent = '';
+          }
+          return;
+        }
+        if(!res.ok) throw new Error(res.status);
+        builtinUrl = URL.createObjectURL(new Blob([await res.arrayBuffer()], {type:'audio/mp4'}));
+      }
+    }catch(err){
+      if(!currentDataUrl) statusEl.textContent = '音频下载失败，请检查网络后刷新页面';
+      return;
+    }
+    if(currentDataUrl) return; // 下载期间已改选了其他文件
+    audio.src = builtinUrl;
+    audio.load();
+  }
+
+  resetBtn.addEventListener('click', () => {
+    try{
+      localStorage.removeItem('savedAudio');
+      localStorage.removeItem('savedAudioName');
+    }catch(err){}
+    fileInput.value = '';
+    loadBuiltin();
+  });
+
+  fileInput.addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if(!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      const dataUrl = evt.target.result;
+      try{
+        localStorage.setItem('savedAudio', dataUrl);
+        localStorage.setItem('savedAudioName', file.name);
+      }catch(err){
+        console.warn('保存失败（文件可能过大）：', err);
+      }
+      audio.pause();
+      if(waPlaying) pauseWebAudio();
+      resetBtn.hidden = false;
+      loadAudioFromDataUrl(dataUrl, file.name);
+    };
+    reader.readAsDataURL(file);
+  });
+
+  window.addEventListener('DOMContentLoaded', () => {
+    try{
+      const saved = localStorage.getItem('savedAudio');
+      const savedName = localStorage.getItem('savedAudioName');
+      if(saved){
+        resetBtn.hidden = false;
+        loadAudioFromDataUrl(saved, savedName);
+        return;
+      }
+    }catch(err){
+      console.warn('读取本地存储失败：', err);
+    }
+    loadBuiltin();
+  });
+</script>
+
+<script src="../appnav.js" defer></script>
+</body>
+</html>
