@@ -2,8 +2,8 @@
 (() => {
   const me = document.currentScript;
   const HOME = new URL('.', me ? me.src : 'https://asanuma-apps.github.io/').href;
-  const YOTEI = 'https://purple-sky-008712300.6.azurestaticapps.net/';
-  const KOTEI = 'https://green-ground-02b9e9b00.4.azurestaticapps.net/';
+  const YOTEI = 'https://asanuma-apps.github.io/yotei/';
+  const KOTEI = 'https://asanuma-apps.github.io/kotei/';
   const APPS = [
     { name: 'ホーム', url: HOME, icon: HOME + 'logo-square.png' },
     { name: '予定List', url: YOTEI, icon: YOTEI + 'icon.svg' },
