@@ -1,17 +1,19 @@
 /* 現場作業予定 (Site Work Planner)
    Data (unchanged from the first version, so existing records keep working):
-     config/team            {members:[{id,name,role:'manager'|'member',level?,color,pin?}], sysAdmin?, dayOn?}
+     config/team            {members:[{id,name,role:'manager'|'member',level?,color,pin?}], sysAdmin?}
      tasks/{id}             {title,note,owner,createdBy,due|null,done,doneAt,doneTs,images:[ref],createdAt,updatedAt,updatedBy}
-     days/{date}_{memberId} {date,member,entries:[{id,s,e,text,done}],note}
-   Routes: #/home  #/calendar  #/plan/tasks|day|report  #/export  #/settings/profile|team|display|app */
+     days/{date}_{memberId} {date,member,entries:[{id,s,e,text,done,slot?}],note}   (schedule)
+   Routes: #/home  #/schedule/day|week|month  #/plan/tasks|report  #/export  #/settings/profile|team|display|app */
 (() => {
 "use strict";
-const VERSION = "3.2.0";
+const VERSION = "4.0.0";
 const I18N = window.GY_I18N;
 { const nm = (window.DANDORI_CONFIG || window.GY_CONFIG)?.appName; if (nm) Object.values(I18N).forEach(L => { L.app = nm; }); }
 const LOCALE = { ja:"ja-JP", zh:"zh-CN", en:"en-US" };
 const COLORS = ["#e8590c","#2563a8","#2f7d4f","#7c3aed","#b45309","#be185d","#0e7490","#4b5563"];
 const BUCKETS = ["overdue","today","3d","1w","later"];
+const KEEP_DAYS = 30;            // finished to-dos and pictures are kept this long
+const PHOTO_LIMIT = 500 * 1000;  // largest stored picture
 
 /* ================= helpers ================= */
 const ls = {
@@ -56,6 +58,7 @@ const ICONS = {
   copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/>',
   note:'<path d="M4 5h16M4 10h16M4 15h10"/>',
   arrow:'<path d="M5 12h14M13 6l6 6-6 6"/>',
+  trash:'<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/>',
   user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6"/>',
   globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>',
@@ -95,7 +98,9 @@ const S = {
   showDone: false, gatePin: null, gateAdd: false,
   fading: new Set(),
   seen: new Set(JSON.parse(ls.get("gy-seen", ls.get("dandori-seen","[]")) || "[]")),
-  ex: { date: today(), mids: null, day:true, tasks:true, done:true, note:true },
+  schedDate: null, schedView: ls.get("gy-sched","day"),
+  ex: { period:"day", sched:true, tasks:true, done:true, note:true, detail:true, doneSched:true, weekend:true, write:false, fit:true, layout:"timeline", orient:"auto",
+    ...(() => { try { return JSON.parse(ls.get("gy-ex","{}")) || {}; } catch { return {}; } })(), date: today(), mids: null },
   lastMain: "home",
 };
 const t = (k, vars) => { let s = (I18N[S.lang][k] ?? I18N.en[k] ?? k); if (vars) for (const [a,b] of Object.entries(vars)) s = s.split("{"+a+"}").join(b); return s; };
@@ -119,7 +124,6 @@ const canAssign = () => !S.readonly;   // anyone may add a task for anyone; the 
 const canEditTask = tk => !S.readonly && (tk.owner === S.me || tk.createdBy === S.me || canManage(tk.owner));
 const roleText = m => isSys(m) ? t("sysAdmin") : m?.role === "manager" ? `${t("manager")} ${t("lv", { n: lvlOf(m) })}` : t("member");
 const roleBadge = m => isPriv(m) ? h("span", { class:"badge mgr" + (isSys(m) ? " sys" : "") }, icon("shield"), roleText(m)) : h("span", { class:"badge", text: t("member") });
-const dayOn = () => S.team?.dayOn !== false;
 const markEl = big => h("span", { class:"mark" + (big ? " lg" : ""), text:"予" });
 const coLogo = cls => h("div", { class:"co-logo" + (cls ? " " + cls : "") }, h("img", { src:"logo.jpg", alt:"Asanuma" }));
 const wideMQ = matchMedia("(min-width: 960px)");
@@ -136,17 +140,20 @@ function applyTheme(){
 let curPath = (location.hash || "").replace(/^#\/?/, "");
 function route(){
   const p = curPath.split("/");
-  const page = ["home","calendar","plan","export","settings"].includes(p[0]) ? p[0] : "home";
-  let sub = p[1] || "";
-  if (page === "plan" && !["tasks","day","report"].includes(sub)) sub = S.planSub;
-  if (page === "plan" && sub === "day" && !dayOn()) sub = "tasks";
+  let page = p[0], sub = p[1] || "";
+  if (page === "calendar"){ page = "schedule"; sub = "month"; }             // links from 3.x
+  if (page === "plan" && sub === "day"){ page = "schedule"; sub = "day"; }
+  if (!["home","schedule","plan","export","settings"].includes(page)) page = "home";
+  if (page === "plan" && !["tasks","report"].includes(sub)) sub = ["tasks","report"].includes(S.planSub) ? S.planSub : "tasks";
+  if (page === "schedule" && !["day","week","month"].includes(sub)) sub = S.schedView;
   return { page, sub };
 }
 function onRoute(){
   S.fading.clear();
   const r = route();
-  if (r.page !== "settings") S.lastMain = r.page + (r.page === "plan" ? "/" + r.sub : "");
+  if (r.page !== "settings") S.lastMain = r.page + (r.sub ? "/" + r.sub : "");
   if (r.page === "plan"){ S.planSub = r.sub; ls.set("gy-plan", r.sub); }
+  if (r.page === "schedule"){ S.schedView = r.sub; ls.set("gy-sched", r.sub); }
   render(true); scrollTo(0, 0);
 }
 function go(path){
@@ -377,6 +384,7 @@ function pagedStore(cfg){
     },
     async get(p){ return cache.has(p) ? cache.get(p) : null; },
     refresh: () => sync(true),
+    serverTime: () => Date.parse([...ids.values()].reduce((m, x) => x.at > m ? x.at : m, "")) || 0,
   };
 }
 
@@ -411,26 +419,31 @@ async function compress(file, max, q){
   return await new Promise(r => c.toBlob(r, "image/jpeg", q));
 }
 const blobToDataURL = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
+// Re-encodes a picture until its stored form (a data URL) is within the limit.
+async function shrink(file, limit, steps){
+  let url = "";
+  for (const [max, q] of steps){
+    url = await blobToDataURL(await compress(file, max, q));
+    if (url.length <= limit) return url;
+  }
+  for (let max = 600; max >= 200; max -= 100){ url = await blobToDataURL(await compress(file, max, 0.5)); if (url.length <= limit) break; }
+  return url;
+}
 async function saveImage(file){
+  const at = Date.now();                       // kept on the reference: pictures are cleared after KEEP_DAYS
   if (pagedCfg){
-    let blob = await compress(file, 1400, 0.78);
-    if (blob.size > 300000) blob = await compress(file, 1100, 0.7);
-    if (blob.size > 300000) blob = await compress(file, 900, 0.6);
-    const url = await blobToDataURL(blob);
-    const r = await gyFetch(pagedCfg.photoPath || "/photos", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ data: url, by: S.me, at: Date.now() }) });
+    const url = await shrink(file, PHOTO_LIMIT, [[1800, 0.82], [1600, 0.78], [1400, 0.76], [1200, 0.72], [1000, 0.68], [850, 0.62]]);
+    const r = await gyFetch(pagedCfg.photoPath || "/photos", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ data: url, by: S.me, at }) });
     const j = await r.json().catch(() => null);
     if (!r.ok || !j?._id) throw new Error(j?.error?.message || ("HTTP " + r.status));
     imgCache.set("g:" + j._id, url);
-    return { g: j._id };
+    return { g: j._id, at };
   }
-  let blob = await compress(file, 1100, 0.72);
-  if (blob.size > 180000) blob = await compress(file, 820, 0.62);
-  if (blob.size > 180000) blob = await compress(file, 640, 0.55);
-  const url = await blobToDataURL(blob);
+  const url = await shrink(file, 250000, [[1100, 0.72], [820, 0.62], [640, 0.55]]);   // browser storage is small
   const id = rid();
-  await write("imgs/" + id, { data:url, by:S.me, at:Date.now() });
+  await write("imgs/" + id, { data:url, by:S.me, at });
   imgCache.set("d:" + id, url);
-  return { d: id };
+  return { d: id, at };
 }
 async function imgSrc(ref){
   if (ref.g){
@@ -525,6 +538,56 @@ async function toggleDone(tk){
   S.tasks.set(tk.id, { ...next, id: tk.id }); render();
   try { await write("tasks/" + tk.id, next); } catch {}
 }
+/* ================= automatic cleanup =================
+   Finished to-dos and pictures are removed KEEP_DAYS after they were finished / added. The schedule is not touched. */
+let purging = false;
+// server time when there is one; a device clock running ahead must not delete anything early
+const purgeNow = () => { const srv = store.serverTime?.() || 0; return srv ? Math.min(Date.now(), srv) : Date.now(); };
+async function photoTime(ref, fallback){
+  if (ref.at) return ref.at;
+  try {                                        // pictures added before 4.0.0 carry their date in the file itself
+    if (ref.d) return (await store.get("imgs/" + ref.d))?.at || fallback;
+    const r = await gyFetch(`${pagedCfg?.photoPath || "/photos"}/${ref.g}`);
+    if (r.status === 404) return 0;            // the file is already gone: drop the dead reference
+    if (!r.ok) return null;
+    return (await r.json())?.at || fallback;
+  } catch { return null; }                     // cannot tell right now: keep it
+}
+async function purgeOld(){
+  if (purging || S.readonly || ls.get("gy-purge", "") === today()) return;
+  purging = true;
+  try {
+    const cut = purgeNow() - KEEP_DAYS * 864e5, cutDay = ymd(new Date(cut));
+    for (const id of [...S.tasks.keys()]){
+      const tk = S.tasks.get(id); if (!tk) continue;
+      const doneDay = tk.doneAt || (tk.doneTs ? ymd(new Date(tk.doneTs)) : "");
+      if (tk.done && doneDay && doneDay < cutDay){
+        await remove("tasks/" + id); S.tasks.delete(id);
+        for (const ref of tk.images || []) await dropImage(ref);
+        continue;
+      }
+      if (!tk.images?.length) continue;
+      const keep = [], old = []; let stamped = false;
+      for (const ref of tk.images){
+        if (!ref.g && !ref.d){ keep.push(ref); continue; }
+        const at = await photoTime(ref, tk.createdAt || tk.updatedAt || null);
+        if (at === null) keep.push(ref);
+        else if (at < cut) old.push(ref);
+        else { if (!ref.at) stamped = true; keep.push({ ...ref, at }); }
+      }
+      if (!old.length && !stamped) continue;
+      const cur = S.tasks.get(id); if (!cur) continue;
+      const gone = new Set(old.map(refKey)), at = new Map(keep.map(r => [refKey(r), r.at]));
+      const next = { ...cur, images: (cur.images || []).filter(r => !gone.has(refKey(r))).map(r => !r.at && at.get(refKey(r)) ? { ...r, at: at.get(refKey(r)) } : r) };
+      delete next.id;                          // updatedAt / updatedBy stay: nobody edited the task
+      await write("tasks/" + id, next); S.tasks.set(id, { ...next, id });
+      for (const ref of old) await dropImage(ref);
+    }
+    ls.set("gy-purge", today());
+    render();
+  } catch (e) { console.error(e); }            // offline or refused: try again next time
+  finally { purging = false; }
+}
 const dayKey = (date, mid) => `${date}_${mid}`;
 const getDay = (date, mid) => S.days.get(dayKey(date, mid)) || { date, member:mid, entries:[], note:"" };
 async function writeDay(date, mid, patch){
@@ -534,8 +597,6 @@ async function writeDay(date, mid, patch){
   S.days.set(dayKey(date, mid), next); render();
   try { await write("days/" + dayKey(date, mid), next); } catch {}
 }
-const sortEntries = es => [...es].sort((a, b) => (a.s||"99") < (b.s||"99") ? -1 : (a.s||"99") > (b.s||"99") ? 1 : 0);
-
 /* ================= formatting ================= */
 const fmtDate = (s, opts) => new Intl.DateTimeFormat(LOCALE[S.lang], opts).format(parseD(s));
 const fmtShort = s => fmtDate(s, { month:"numeric", day:"numeric" });
@@ -627,6 +688,7 @@ function renderSync(){ document.querySelectorAll(".sync").forEach(el => { const 
 function draw(){
   document.title = t("app");
   const y = scrollY;
+  const box = app.querySelector("[data-scroll]"), keep = box && [box.dataset.scroll, box.scrollLeft];
   app.replaceChildren();
   if (!store || !S.got.team || (!members().length && !S.teamFinal)){ app.append(gateLoading()); return; }
   if (!meM()){ app.append(gate()); return; }
@@ -640,11 +702,12 @@ function draw(){
       h("main", { class:"main", id:"main" }, banners(), pageBody(r)),
       bnavEl(r))));
   if (r.page === "export") requestAnimationFrame(fitPreview);
+  if (keep){ const nb = app.querySelector(`[data-scroll="${keep[0]}"]`); if (nb) nb.scrollLeft = keep[1]; }
   if (Math.abs(scrollY - y) > 2) scrollTo(0, y);
   maybeNews();
 }
 function pageBody(r){
-  if (r.page === "calendar") return calendarPage();
+  if (r.page === "schedule") return schedulePage(r.sub);
   if (r.page === "plan") return planPage(r.sub);
   if (r.page === "export") return exportPage();
   return homePage();
@@ -652,7 +715,7 @@ function pageBody(r){
 function pageTitle(r){
   if (r.page === "plan") return t("plan_" + r.sub);
   if (r.page === "export") return t("exportTitle");
-  if (r.page === "calendar") return t("nav_calendar");
+  if (r.page === "schedule") return t("nav_schedule");
   return t("app");
 }
 function railEl(r){
@@ -661,12 +724,11 @@ function railEl(r){
   return h("aside", { class:"rail", "aria-label": t("app") },
     h("div", { class:"brand" }, markEl(), h("div", {}, h("b", { text: t("app") }), h("small", { text: t("tagline") }))),
     h("div", { class:"me" }, avatar(me), h("div", { style:"min-width:0" }, h("b", { text: me.name }), h("small", { text: roleText(me) }))),
-    h("div", { class:"grp", text: t("grp_main") }),
-    link("home", "home", t("nav_home"), r.page === "home", null, na ? h("span", { class:"pill", text:String(na) }) : null),
-    link("calendar", "calendar", t("nav_calendar"), r.page === "calendar"),
+    link("home", "home", t("nav_home"), r.page === "home", "solo", na ? h("span", { class:"pill", text:String(na) }) : null),
+    h("div", { class:"grp", text: t("nav_schedule") }),
+    ["day","week","month"].map(v => link("schedule/" + v, v === "day" ? "clock" : "calendar", t("nv_" + v), r.page === "schedule" && r.sub === v)),
     h("div", { class:"grp", text: t("grp_plan") }),
     link("plan/tasks", "list", t("plan_tasks"), r.page === "plan" && r.sub === "tasks"),
-    dayOn() ? link("plan/day", "calendar", t("plan_day"), r.page === "plan" && r.sub === "day") : null,
     link("plan/report", "file", t("plan_report"), r.page === "plan" && r.sub === "report"),
     h("div", { class:"grp", text: t("exportEyebrow") }),
     link("export", "sheet", t("nav_export"), r.page === "export"),
@@ -688,7 +750,7 @@ function bnavEl(r){
   const b = (path, ic, label, cur, dot) => h("button", { class: dot ? "dot-badge" : null, "aria-current": cur ? "page" : null, onclick: () => go(path) }, icon(ic), label);
   return h("nav", { class:"bnav", "aria-label":"Main" },
     b("home", "home", t("nav_home"), r.page === "home", na > 0),
-    b("calendar", "calendar", t("nav_calendar"), r.page === "calendar"),
+    b("schedule", "calendar", t("nav_schedule"), r.page === "schedule"),
     b("plan/" + S.planSub, "list", t("nav_plan"), r.page === "plan"),
     b("export", "sheet", t("nav_export"), r.page === "export"));
 }
@@ -879,7 +941,7 @@ function openTask(tk, preset){
     h("div", { class:"field" }, h("label", { for:"tk-owner", text: t("owner") }), owner),
     h("div", { class:"field" }, h("span", { class:"lbl", text: t("due") }), qwrap),
     h("div", { class:"field" }, h("label", { for:"tk-note", text: t("note") }), note),
-    h("div", { class:"field" }, h("span", { class:"lbl", text: t("photos") }), photos),
+    h("div", { class:"field" }, h("span", { class:"lbl", text: t("photos") }), photos, h("small", { class:"muted", text: t("photoKeep") })),
     h("div", { class:"switch-row" }, doneChk, h("span", { text: t("markDone") })),
     !isNew ? h("div", { class:"small-meta" }, t("createdBy", { n: mName(tk.createdBy) }), tk.updatedAt ? " · " + t("updated", { t: fmtTime(tk.updatedAt) }) + (tk.updatedBy ? ` (${mName(tk.updatedBy)})` : "") : "") : null,
   ];
@@ -896,67 +958,268 @@ function openTask(tk, preset){
   if (isNew) setTimeout(() => title.focus(), 60);
 }
 
-/* ================= agenda (one member, one day) ================= */
-function agenda(m, date){
-  const day = getDay(date, m.id);
-  const entries = sortEntries(day.entries || []);
-  const editable = canEditMember(m.id);
-  const isToday = date === today();
-  const ag = h("div", { class:"agenda" });
-  const nowS = nowHM();
-  let nowPlaced = !isToday;
-  const nowLine = () => h("div", { class:"nowline", "aria-label": t("now") }, h("span", { text: nowS }), h("i"), h("hr"));
-  entries.forEach(en => {
-    if (!nowPlaced && (en.s || "99") > nowS){ ag.append(nowLine()); nowPlaced = true; }
-    ag.append(h("div", { class:"ent" + (en.done ? " done" : ""), role:"button", tabindex:"0", onclick: () => editable && openEntry(m, date, en), onkeydown: e => { if (e.key === "Enter" && editable) openEntry(m, date, en); } },
-      h("div", { class:"tm" }, en.s || "—", en.e ? h("small", { text: "– " + en.e }) : null),
-      h("span", { class:"pt" }),
-      h("div", { class:"tx", text: en.text }),
-      checkBtn(en.done, t("markDone"), e => { e.stopPropagation(); writeDay(date, m.id, { entries: (getDay(date, m.id).entries || []).map(x => x.id === en.id ? { ...x, done: !x.done } : x) }); }, !editable)));
-  });
-  if (!nowPlaced && entries.length) ag.append(nowLine());
-  if (!entries.length) ag.append(h("div", { class:"empty", text: t("noEntries") }));
-  const out = [ag];
-  if (editable){
-    const defS = isToday ? (() => { const d = new Date(); d.setMinutes(d.getMinutes() < 30 ? 30 : 60, 0); return `${pad(d.getHours() % 24)}:${pad(d.getMinutes())}`; })() : "08:00";
-    const s = h("input", { class:"in", type:"time", step:"300", value: defS, "aria-label": t("start"), id:`ent-s-${m.id}` });
-    const e = h("input", { class:"in", type:"time", step:"300", "aria-label": t("end"), id:`ent-e-${m.id}` });
-    const txt = h("input", { class:"in txt", type:"text", placeholder: t("entryPh"), maxlength:"200", "aria-label": t("entryPh"), id:`ent-t-${m.id}` });
-    const add = () => {
-      const v = txt.value.trim(); if (!v){ txt.focus(); return; }
-      txt.value = "";
-      writeDay(date, m.id, { entries: [...(getDay(date, m.id).entries || []), { id: rid(), s: s.value || "", e: e.value || "", text: v, done:false }] });
-    };
-    txt.addEventListener("keydown", ev => { if (ev.key === "Enter" && !ev.isComposing){ ev.preventDefault(); add(); } });
-    out.push(h("div", { class:"add-ent" }, s, e, txt, h("button", { class:"btn primary", type:"button", "aria-label": t("addEntry"), onclick: add }, icon("plus"))));
-  }
-  return out;
+/* ================= schedule (who spends which hours on what) ================= */
+// Kept apart from the to-do list: entries live in days/{date}_{member} (the records the earlier day plan used, so nothing is lost).
+// An entry is {id, s, e, text, done, slot?}; slot "am" | "pm" | "all" marks a rough time instead of s/e.
+const SLOT_SPAN = { am:[480, 720], pm:[780, 1020] };
+const mins = v => { const [a, b] = String(v).split(":").map(Number); return a * 60 + (b || 0); };
+const hm = n => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
+const isStrip = en => en.slot === "all" || (!en.slot && !en.s);      // all day, or no time given
+function spanOf(en){
+  if (SLOT_SPAN[en.slot]) return { a: SLOT_SPAN[en.slot][0], b: SLOT_SPAN[en.slot][1] };
+  if (isStrip(en)) return null;
+  const a = mins(en.s); let b = en.e ? mins(en.e) : a + 60; if (b <= a) b = a + 30;
+  return { a, b };
 }
-function openEntry(m, date, en){
-  const s = h("input", { class:"in", type:"time", step:"300", id:"ee-s", value: en.s || "" });
-  const e = h("input", { class:"in", type:"time", step:"300", id:"ee-e", value: en.e || "" });
-  const txt = h("textarea", { class:"in", id:"ee-t", rows:"3", maxlength:"200", value: en.text });
+const sortKey = en => en.slot === "all" ? -1 : spanOf(en)?.a ?? 9999;
+const sortEntries = es => [...es].sort((a, b) => sortKey(a) - sortKey(b));
+const whenLabel = en => en.slot ? t("slot_" + en.slot) : en.s ? en.s + (en.e ? "–" + en.e : "") : t("sheetNoTime");
+const tint = (hex, a) => { const n = parseInt(String(hex || "#4b5563").slice(1), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
+const mondayOf = d => addDays(d, -((parseD(d).getDay() + 6) % 7));
+const calMonthOf = d => d.slice(0, 7);
+const addMonths = (ym, n) => { const [y, m] = ym.split("-").map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
+const dayCls = d => { const n = parseD(d).getDay(); return n === 6 ? " sat" : n === 0 ? " sun" : ""; };
+function monthDays(d){
+  const first = calMonthOf(d) + "-01";
+  const start = mondayOf(first);
+  const last = addDays(addMonths(calMonthOf(d), 1) + "-01", -1);
+  return Array.from({ length: Math.ceil((diffDays(last, start) + 1) / 7) * 7 }, (_, i) => addDays(start, i));
+}
+// Whose schedule is shown: myself only until I tick others. Kept per signed-in member on this device.
+function calMids(){
+  if (S.calFor !== S.me){
+    let saved = null; try { saved = JSON.parse(ls.get("gy-cal-" + S.me, "null")); } catch {}
+    S.calSet = new Set(Array.isArray(saved) ? saved : [S.me]); S.calFor = S.me;
+  }
+  return members().filter(m => S.calSet.has(m.id)).sort((a, b) => (b.id === S.me) - (a.id === S.me));
+}
+function setCalMids(ids){ S.calSet = new Set(ids); ls.set("gy-cal-" + S.me, JSON.stringify([...ids])); render(true); }
+
+function toggleEntry(mid, date, id){
+  writeDay(date, mid, { entries: (getDay(date, mid).entries || []).map(x => x.id === id ? { ...x, done: !x.done } : x) });
+}
+// New and existing entries share one sheet. A new one offers the person's coming to-dos as suggestions.
+function openSched({ mid, date, entry, start } = {}){
+  const isNew = !entry;
+  const people = members().filter(m => canEditMember(m.id));
+  if (!people.length) return toast(t("noPerm"), true);
+  let who = mid && canEditMember(mid) ? mid : S.me;
+  if (!isNew && !canEditMember(mid)) return;
+  const fromDate = date || today();
+  let mode = entry ? (entry.slot || (entry.s ? "time" : "none")) : "time";
+  let done = !!entry?.done;
+
+  const owner = h("select", { class:"in", id:"sc-who", disabled: !isNew || people.length < 2 }, people.map(m => h("option", { value:m.id, text: m.name + (m.id === S.me ? ` (${t("you")})` : "") })));
+  owner.value = who;
+  const dateIn = h("input", { class:"in", type:"date", id:"sc-date", value: fromDate });
+  const s = h("input", { class:"in", type:"time", step:"300", id:"sc-s", value: entry ? entry.s || "" : start || "09:00" });
+  const e = h("input", { class:"in", type:"time", step:"300", id:"sc-e", value: entry ? entry.e || "" : hm(Math.min(mins(start || "09:00") + 60, 1435)) });
+  s.addEventListener("change", () => { if (s.value && (!e.value || mins(e.value) <= mins(s.value))) e.value = hm(Math.min(mins(s.value) + 60, 1435)); });
+  const times = h("div", { class:"sc-times" },
+    h("div", { class:"field" }, h("label", { for:"sc-s", text: t("start") }), s),
+    h("div", { class:"field" }, h("label", { for:"sc-e", text: t("end") }), e));
+  const modeSeg = h("div", { class:"seg full", role:"group", "aria-label": t("sheetTime") });
+  const drawMode = () => {
+    const keys = ["time","am","pm","all"].concat(mode === "none" ? ["none"] : []);
+    modeSeg.replaceChildren(...keys.map(k => h("button", { type:"button", "data-k": k, "aria-pressed": String(mode === k), onclick: () => { mode = k; drawMode(); }, text: k === "none" ? t("sheetNoTime") : t("slot_" + k) })));
+    times.hidden = mode !== "time";
+  };
+  drawMode();
+  const txt = h("textarea", { class:"in", id:"sc-t", rows:"2", maxlength:"200", placeholder: t("entryPh"), value: entry?.text || "" });
   const err = h("div", { class:"err", role:"alert" });
-  let done = !!en.done;
+
+  const sug = h("div", { class:"sugs" });
+  const drawSugs = () => {
+    const limit = addDays(dateIn.value || today(), 7);
+    const open = tasksOf(owner.value).filter(x => !x.done);
+    const list = [...open.filter(x => x.due && x.due <= limit).sort(taskSort), ...open.filter(x => !x.due).sort(taskSort)].slice(0, 8);
+    sug.hidden = !list.length;
+    sug.replaceChildren(h("div", { class:"mini-h" }, icon("list"), t("suggestTitle")),
+      h("div", { class:"sug-list" }, list.map(x => h("button", { type:"button", class:"sug", onclick: () => { txt.value = x.title; err.textContent = ""; } },
+        h("span", { text: x.title }), h("small", { class: x.due && x.due < today() ? "over" : "", text: x.due ? relDue(x.due) : t("qNone") })))));
+  };
+  if (isNew){ drawSugs(); owner.addEventListener("change", drawSugs); dateIn.addEventListener("change", drawSugs); }
+
   const chk = checkBtn(done, t("markDone"), () => { done = !done; chk.setAttribute("aria-checked", String(done)); });
-  const entries = () => getDay(date, m.id).entries || [];
-  openSheet(t("editEntry") + " · " + m.name, [
-    h("div", { style:"display:grid;grid-template-columns:1fr 1fr;gap:12px" },
-      h("div", { class:"field" }, h("label", { for:"ee-s", text: t("start") }), s),
-      h("div", { class:"field" }, h("label", { for:"ee-e", text: t("end") }), e)),
-    h("div", { class:"field" }, h("label", { for:"ee-t", text: t("entryPh") }), txt, err),
-    h("div", { class:"switch-row" }, chk, h("span", { text: t("markDone") })),
+  const save = () => {
+    const v = txt.value.trim(); if (!v){ err.textContent = t("entryReq"); txt.focus(); return; }
+    if (mode === "time" && !s.value){ err.textContent = t("timeReq"); return; }
+    if (mode === "time" && e.value && mins(e.value) <= mins(s.value)){ err.textContent = t("timeErr"); return; }
+    const d = dateIn.value || fromDate, m = owner.value;
+    const next = { ...(entry || {}), id: entry?.id || rid(), s: mode === "time" ? s.value : "", e: mode === "time" ? e.value : "", text: v, done };
+    if (mode === "am" || mode === "pm" || mode === "all") next.slot = mode; else delete next.slot;
+    closeSheet();
+    const list = getDay(d, m).entries || [];
+    const has = list.some(x => x.id === next.id);
+    writeDay(d, m, { entries: has ? list.map(x => x.id === next.id ? next : x) : [...list, next] });
+    if (entry && d !== fromDate) writeDay(fromDate, m, { entries: (getDay(fromDate, m).entries || []).filter(x => x.id !== entry.id) });
+    toast(t("saved"));
+  };
+
+  openSheet(isNew ? t("addEntry") : t("editEntry"), [
+    h("div", { class:"sc-times" },
+      h("div", { class:"field" }, h("label", { for:"sc-who", text: t("who") }), owner),
+      h("div", { class:"field" }, h("label", { for:"sc-date", text: t("exDate") }), dateIn)),
+    h("div", { class:"field" }, h("span", { class:"lbl", text: t("sheetTime") }), modeSeg),
+    times,
+    h("div", { class:"field" }, h("label", { for:"sc-t", text: t("entryPh") }), txt, err),
+    isNew ? sug : h("div", { class:"switch-row" }, chk, h("span", { text: t("markDone") })),
   ], [
-    confirmBtn(t("del"), t("confirmDel"), () => { closeSheet(); writeDay(date, m.id, { entries: entries().filter(x => x.id !== en.id) }); }),
+    !isNew ? confirmBtn(t("del"), t("confirmDel"), () => { closeSheet(); writeDay(fromDate, owner.value, { entries: (getDay(fromDate, owner.value).entries || []).filter(x => x.id !== entry.id) }); }) : null,
     h("span", { class:"grow" }),
     h("button", { class:"btn ghost", type:"button", onclick: closeSheet, text: t("cancel") }),
-    h("button", { class:"btn primary", type:"button", text: t("save"), onclick: () => {
-      const v = txt.value.trim(); if (!v){ err.textContent = t("entryReq"); return; }
-      closeSheet();
-      writeDay(date, m.id, { entries: entries().map(x => x.id === en.id ? { ...x, s: s.value, e: e.value, text: v, done } : x) });
-    }}),
+    h("button", { class:"btn primary", type:"button", text: t("save"), onclick: save }),
   ]);
 }
+
+/* ---- list of one person's day (home page) ---- */
+function agenda(m, date){
+  const entries = sortEntries(getDay(date, m.id).entries || []);
+  const editable = canEditMember(m.id);
+  const ag = h("div", { class:"agenda" });
+  const now = nowHM(); let placed = date !== today();
+  const nowLine = () => h("div", { class:"nowline", "aria-label": t("now") }, h("span", { text: now }), h("i"), h("hr"));
+  entries.forEach(en => {
+    const sp = spanOf(en);
+    if (!placed && sp && !en.slot && sp.a > mins(now)){ ag.append(nowLine()); placed = true; }
+    const open = () => editable && openSched({ mid:m.id, date, entry:en });
+    ag.append(h("div", { class:"ent" + (en.done ? " done" : ""), role:"button", tabindex:"0", onclick: open, onkeydown: e => { if (e.key === "Enter") open(); } },
+      h("div", { class:"tm" }, en.slot ? t("slot_" + en.slot) : en.s || "—", !en.slot && en.e ? h("small", { text: "– " + en.e }) : null),
+      h("span", { class:"pt" }),
+      h("div", { class:"tx", text: en.text }),
+      checkBtn(en.done, t("markDone"), e => { e.stopPropagation(); toggleEntry(m.id, date, en.id); }, !editable)));
+  });
+  if (!placed && entries.length) ag.append(nowLine());
+  if (!entries.length) ag.append(h("div", { class:"empty", text: t("noEntries") }));
+  return ag;
+}
+
+/* ---- time grid: one column per person (day) or per day (week); people inside a day column sit side by side ---- */
+function packLanes(items){
+  let group = [], ends = [], until = -1;
+  const close = () => { group.forEach(x => x.n = ends.length); group = []; ends = []; };
+  items.sort((p, q) => p.a - q.a || p.b - q.b).forEach(it => {
+    if (it.a >= until) close();
+    let i = ends.findIndex(end => end <= it.a); if (i < 0) i = ends.length;
+    ends[i] = it.b; it.lane = i; group.push(it); until = Math.max(until, it.b);
+  });
+  close(); return items;
+}
+function timeGrid(cols, { hourPx, minCol, lo = 7, hi = 19, paper = false, showDone = true }){
+  const listOf = (date, m) => sortEntries(getDay(date, m.id).entries || []).filter(en => showDone || !en.done);
+  const all = cols.flatMap(c => c.members.flatMap(m => listOf(c.date, m)));
+  const spans = all.map(spanOf).filter(Boolean);
+  const h0 = Math.min(lo, ...spans.map(x => Math.floor(x.a / 60)));
+  const h1 = Math.max(hi, ...spans.map(x => Math.ceil(x.b / 60)));
+  const hours = Array.from({ length: h1 - h0 }, (_, i) => h0 + i);
+  const open = (c, m, en) => e => { e.stopPropagation(); if (!paper && canEditMember(m.id)) openSched({ mid:m.id, date:c.date, entry:en }); };
+  const block = (c, m, en, props) => h(paper ? "div" : "button", { ...props, type: paper ? null : "button", title: paper ? null : `${m.name} ${whenLabel(en)} ${en.text}`, onclick: open(c, m, en) },
+    h("small", { text: (cols.length && c.members.length > 1 ? m.name + " " : "") + whenLabel(en) }), h("span", { text: en.text }));
+  const grid = h("div", { class:"tg", style:`grid-template-columns:44px repeat(${cols.length}, minmax(${paper ? 0 : minCol}px,1fr))` });
+  grid.append(h("div", { class:"tg-corner" }), ...cols.map(c => h("div", { class:"tg-head" + (c.cls || "") }, c.head)));
+  if (all.some(isStrip)){
+    grid.append(h("div", { class:"tg-lbl", text: t("slot_all") }), ...cols.map(c => h("div", { class:"tg-strip" },
+      c.members.flatMap(m => listOf(c.date, m).filter(isStrip).map(en => block(c, m, en, { class:"tg-pill" + (en.done ? " done" : ""), style:`border-left-color:${m.color};background:${tint(m.color, .14)}` }))))));
+  }
+  const height = hours.length * hourPx;
+  grid.append(h("div", { class:"tg-axis", style:`height:${height}px` }, hours.map((hh, i) => h("span", { style:`top:${i * hourPx}px`, text: `${hh}:00` }))));
+  cols.forEach(c => {
+    const k = c.members.length;
+    const col = h("div", { class:"tg-col" + (c.cls || ""), style:`height:${height}px`, onclick: e => {
+      if (paper) return;
+      const r = col.getBoundingClientRect();
+      const m = c.members[Math.min(k - 1, Math.floor((e.clientX - r.left) / r.width * k))];
+      if (m && canEditMember(m.id)) openSched({ mid:m.id, date:c.date, start: hm(h0 * 60 + Math.floor((e.clientY - r.top) / hourPx * 2) * 30) });
+    } },
+      hours.map((_, i) => i ? h("i", { class:"tg-line", style:`top:${i * hourPx}px` }) : null),
+      c.members.map((m, mi) => {
+        const items = packLanes(listOf(c.date, m).filter(en => !isStrip(en)).map(en => ({ ...spanOf(en), en })));
+        return items.map(it => block(c, m, it.en, {
+          class: "tg-ev" + (it.en.slot ? " rough" : "") + (it.en.done ? " done" : ""),
+          style: `top:${(it.a - h0 * 60) / 60 * hourPx}px;height:${Math.max((it.b - it.a) / 60 * hourPx - 2, 18)}px;left:${(mi + it.lane / it.n) / k * 100}%;width:${100 / (k * it.n)}%;border-left-color:${m.color};background:${tint(m.color, it.en.slot ? .1 : .2)}`,
+        }));
+      }),
+      !paper && c.date === today() && mins(nowHM()) >= h0 * 60 && mins(nowHM()) < h1 * 60 ? h("i", { class:"tg-now", style:`top:${(mins(nowHM()) - h0 * 60) / 60 * hourPx}px` }) : null);
+    grid.append(col);
+  });
+  return grid;
+}
+
+/* ---- week for several people: one row per person, the days side by side ---- */
+function weekMatrix(ms, days){
+  const wd = I18N[S.lang].weekday;
+  const grid = h("div", { class:"wm" }, h("div", { class:"tg-corner" }),
+    days.map(d => h("div", { class:"tg-head" + dayCls(d) + (d === today() ? " is-today" : "") }, h("button", { type:"button", class:"tg-day", onclick: () => { S.schedDate = d; go("schedule/day"); } }, h("small", { text: wd[parseD(d).getDay()] }), h("b", { text: String(parseD(d).getDate()) })))));
+  ms.forEach(m => {
+    grid.append(h("div", { class:"wm-who" }, avatar(m, "sm"), h("span", { text: m.name })));
+    days.forEach(d => {
+      const can = canEditMember(m.id);
+      grid.append(h("div", { class:"wm-cell" + (can ? " can" : "") + (d === today() ? " is-today" : ""), "data-d": d, "data-m": m.id, onclick: () => can && openSched({ mid:m.id, date:d }) },
+        sortEntries(getDay(d, m.id).entries || []).map(en => h("button", { type:"button", class:"tg-pill" + (en.done ? " done" : ""), style:`border-left-color:${m.color};background:${tint(m.color, .14)}`, onclick: e => { e.stopPropagation(); if (can) openSched({ mid:m.id, date:d, entry:en }); } },
+          h("small", { text: whenLabel(en) }), h("span", { text: en.text })))));
+    });
+  });
+  return grid;
+}
+
+/* ---- the schedule page ---- */
+function peopleBar(ms){
+  return h("div", { class:"cal-people", role:"group", "aria-label": t("calWho") },
+    members().slice().sort((a, b) => (b.id === S.me) - (a.id === S.me)).map(m => h("label", { class:"cal-person" + (S.calSet.has(m.id) ? " on" : ""), style: S.calSet.has(m.id) ? `border-color:${m.color}` : null },
+      h("input", { type:"checkbox", checked: S.calSet.has(m.id) || null, style:`accent-color:${m.color}`, onchange: e => { const s = new Set(S.calSet); e.target.checked ? s.add(m.id) : s.delete(m.id); setCalMids([...s]); } }),
+      avatar(m, "sm"), h("span", { text: m.name + (m.id === S.me ? ` (${t("you")})` : "") }))),
+    members().length > 1 ? h("button", { class:"linkbtn", onclick: () => setCalMids(ms.length === members().length ? [S.me] : members().map(m => m.id)), text: ms.length === members().length ? t("calOnlyMe") : t("calAll") }) : null);
+}
+const periodLabel = (view, d) => view === "day" ? fmtLong(d) : view === "week" ? `${fmtShort(mondayOf(d))} – ${fmtShort(addDays(mondayOf(d), 6))}` : fmtDate(calMonthOf(d) + "-01", { year:"numeric", month:"long" });
+function stepPeriod(view, d, n){
+  if (view === "day") return addDays(d, n);
+  if (view === "week") return addDays(d, 7 * n);
+  const next = addMonths(calMonthOf(d), n);
+  return next === calMonthOf(today()) ? today() : next + "-01";
+}
+function schedulePage(view){
+  const ms = calMids();
+  const d = S.schedDate || (S.schedDate = today());
+  const setD = v => { S.schedDate = v; render(true); };
+  const newFor = () => ms.length === 1 && canEditMember(ms[0].id) ? ms[0].id : S.me;
+  const bar = h("div", { class:"sc-bar" },
+    h("div", { class:"seg", role:"group" }, ["day","week","month"].map(v => h("button", { type:"button", "aria-pressed": String(view === v), onclick: () => go("schedule/" + v), text: t("v_" + v) }))),
+    h("div", { class:"datebar" },
+      h("button", { class:"iconbtn", "aria-label": t("prev"), onclick: () => setD(stepPeriod(view, d, -1)) }, icon("left")),
+      h("span", { class:"cur", text: periodLabel(view, d) }),
+      h("button", { class:"iconbtn", "aria-label": t("next"), onclick: () => setD(stepPeriod(view, d, 1)) }, icon("right")),
+      d !== today() ? h("button", { class:"btn sm", onclick: () => setD(today()), text: t("todayBtn") }) : null,
+      h("input", { class:"in", type:"date", value: d, "aria-label": t("exDate"), onchange: e => e.target.value && setD(e.target.value) })));
+  let body;
+  if (!ms.length) body = h("div", { class:"empty", text: t("pickOne") });
+  else if (view === "day"){
+    body = h("div", { class:"tg-wrap", "data-scroll":"day" }, timeGrid(ms.map(m => ({ date:d, members:[m], head: h("span", { class:"tg-who" }, avatar(m, "sm"), h("b", { text: m.name })) })), { hourPx: 48, minCol: 128 }));
+  } else if (view === "week"){
+    const wd = I18N[S.lang].weekday;
+    const days = Array.from({ length: 7 }, (_, i) => addDays(mondayOf(d), i));
+    body = h("div", { class:"tg-wrap week-view", "data-scroll":"week" }, ms.length > 1 ? weekMatrix(ms, days) : timeGrid(days.map(x => ({ date:x, members: ms, cls: dayCls(x) + (x === today() ? " is-today" : ""),
+      head: h("button", { type:"button", class:"tg-day", onclick: () => { S.schedDate = x; go("schedule/day"); } }, h("small", { text: wd[parseD(x).getDay()] }), h("b", { text: String(parseD(x).getDate()) })) })),
+      { hourPx: 44, minCol: 96 }));
+  } else body = monthView(ms, d);
+  return h("div", { class:"sched" },
+    pageHead("", t("nav_schedule"), S.readonly ? null : h("button", { class:"btn primary", onclick: () => openSched({ mid: newFor(), date: d }) }, icon("plus"), t("addEntry"))),
+    peopleBar(ms), bar, body);
+}
+function monthView(ms, sel){
+  const wd = I18N[S.lang].weekday, ym = calMonthOf(sel);
+  return h("div", { class:"cal-grid" },
+    [1,2,3,4,5,6,0].map(n => h("div", { class:"cal-wd" + (n === 6 ? " sat" : n === 0 ? " sun" : ""), text: wd[n] })),
+    monthDays(sel).map(d => {
+      const list = ms.flatMap(m => (getDay(d, m.id).entries || []).map(en => ({ m, en }))).sort((p, q) => sortKey(p.en) - sortKey(q.en));
+      return h("button", { type:"button", class:"cal-day" + dayCls(d) + (calMonthOf(d) !== ym ? " out" : "") + (d === today() ? " is-today" : ""), "data-d": d, "aria-label": `${fmtLong(d)} ${t("calCount", { n: list.length })}`, onclick: () => { S.schedDate = d; go("schedule/day"); } },
+        h("b", { text: String(parseD(d).getDate()) }),
+        h("span", { class:"cal-chips" },
+          list.slice(0, 4).map(({ m, en }) => h("span", { class:"cal-chip" + (en.done ? " done" : ""), style:`--c:${m.color}`, text: `${en.slot ? t("slot_" + en.slot) : en.s || ""} ${en.text}`.trim() })),
+          list.length > 4 ? h("span", { class:"cal-more", text: "+" + (list.length - 4) }) : null),
+        h("span", { class:"cal-dots" }, list.slice(0, 6).map(({ m, en }) => h("i", { class: en.done ? "done" : "", style:`background:${m.color}` }))));
+    }));
+}
+
 const noteTimers = new Map();
 function noteBox(m, date, rows){
   const day = getDay(date, m.id);
@@ -980,7 +1243,7 @@ function reportText(ms, date){
   ms.forEach(m => {
     const r = reportData(m, date);
     lines.push("", `■ ${m.name}`);
-    if (dayOn()){ lines.push(`${t("plans")}:`); if (r.entries.length) r.entries.forEach(en => lines.push(`  ${en.done ? "✓" : "・"} ${en.s || ""}${en.e ? "–" + en.e : ""} ${en.text}`)); else lines.push("  " + t("none")); }
+    lines.push(`${t("plans")}:`); if (r.entries.length) r.entries.forEach(en => lines.push(`  ${en.done ? "✓" : "・"} ${whenLabel(en)} ${en.text}`)); else lines.push("  " + t("none"));
     lines.push(`${t("doneTasks")}:`); if (r.done.length) r.done.forEach(x => lines.push(`  ✓ ${x.title}`)); else lines.push("  " + t("none"));
     if (r.open.length){ lines.push(`${t("openTasks")}:`); r.open.forEach(x => lines.push(`  ・${x.title}（${fmtShort(x.due)}）`)); }
     if (r.day.note){ lines.push(`${t("reportNote")}:`); r.day.note.split("\n").forEach(l => lines.push("  " + l)); }
@@ -1022,8 +1285,8 @@ function homePage(){
       h("button", { "aria-label":"›", onclick: () => setD(addDays(d, 1)) }, icon("right")),
       !isT ? h("button", { "aria-label": t("todayBtn"), title: t("todayBtn"), onclick: () => setD(today()) }, icon("home")) : null));
 
-  const kpis = h("div", { class:"kpis", style: dayOn() ? null : "grid-template-columns:repeat(3,minmax(0,1fr))" },
-    dayOn() ? h("div", { class:"kpi" }, h("b", { text: `${entries.filter(x => x.done).length}/${entries.length}` }), h("small", { text: t("kpi_plans") })) : null,
+  const kpis = h("div", { class:"kpis" },
+    h("div", { class:"kpi" }, h("b", { text: String(entries.length) }), h("small", { text: t("kpi_plans") })),
     h("div", { class:"kpi" + (dueOn ? " new" : "") }, h("b", { text: String(dueOn) }), h("small", { text: t("kpi_due") })),
     h("div", { class:"kpi" + (overN ? " over" : "") }, h("b", { text: String(overN) }), h("small", { text: t("kpi_over") })),
     h("div", { class:"kpi ok" }, h("b", { text: String(doneOn.length) }), h("small", { text: t("kpi_done") })));
@@ -1031,8 +1294,10 @@ function homePage(){
   const newCard = na.length ? card(t("newForMe"), "bell", [h("button", { class:"btn sm", onclick: markSeen, text: t("seen") })],
     h("div", { class:"card-b" }, h("div", { class:"tlist" }, na.sort(taskSort).map(x => taskCard(x, { ref:d }))))) : null;
 
-  const dayCard = !dayOn() ? null : card(isT ? t("myDay") : t("myDayOn", { d: fmtShort(d) }), "clock", [h("span", { class:"cnt", text: `${entries.filter(x => x.done).length}/${entries.length}` })],
-    h("div", { class:"card-b" }, agenda(me, d)));
+  const schedCard = card(isT ? t("myDay") : t("myDayOn", { d: fmtShort(d) }), "clock",
+    [!S.readonly ? h("button", { class:"btn sm", onclick: () => openSched({ mid: me.id, date: d }) }, icon("plus"), t("addEntry")) : null],
+    h("div", { class:"card-b" }, agenda(me, d),
+      h("div", {}, h("button", { class:"linkbtn", onclick: () => { S.schedDate = d; go("schedule/day"); } }, t("openSchedule"), icon("arrow")))));
 
   const taskCardEl = card(isT ? t("myTasks") : t("myTasksOn", { d: fmtShort(d) }), "list",
     [!S.readonly ? h("button", { class:"btn sm", onclick: () => openTask(null, { owner: me.id, due: d }) }, icon("plus"), t("addTask")) : null],
@@ -1049,116 +1314,22 @@ function homePage(){
   return h("div", {},
     hero, kpis,
     h("div", { class:"home-grid" },
-      dayOn() ? h("div", { class:"home-col" }, newCard, dayCard) : h("div", { class:"home-col" }, newCard, taskCardEl),
-      dayOn() ? h("div", { class:"home-col" }, taskCardEl, repCard) : h("div", { class:"home-col" }, repCard)));
-}
-
-/* ================= CALENDAR (tasks and day plans on a month grid) ================= */
-// Nothing is copied: the calendar reads the same tasks and day records, so it is always in step.
-const calMonthOf = d => d.slice(0, 7);
-const addMonths = (ym, n) => { const [y, m] = ym.split("-").map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
-// Whose items are shown: myself only until I tick others. Kept per signed-in member on this device.
-function calMids(){
-  if (S.calFor !== S.me){
-    let saved = null; try { saved = JSON.parse(ls.get("gy-cal-" + S.me, "null")); } catch {}
-    S.calSet = new Set(Array.isArray(saved) ? saved : [S.me]); S.calFor = S.me;
-  }
-  return members().filter(m => S.calSet.has(m.id)).sort((a, b) => (b.id === S.me) - (a.id === S.me));
-}
-function setCalMids(ids){ S.calSet = new Set(ids); ls.set("gy-cal-" + S.me, JSON.stringify([...ids])); render(true); }
-function calItems(ms){
-  const byDay = new Map();
-  const add = (date, it) => { if (!byDay.has(date)) byDay.set(date, []); byDay.get(date).push(it); };
-  ms.forEach(m => tasksOf(m.id).forEach(x => {
-    const date = x.due || (x.done ? x.doneAt : null);
-    if (date) add(date, { kind:"task", m, task:x, text:x.title, done:x.done });
-  }));
-  if (dayOn()){
-    const ids = new Map(ms.map(m => [m.id, m]));
-    S.days.forEach(day => { const m = ids.get(day.member); if (m) (day.entries || []).forEach(en => add(day.date, { kind:"plan", m, entry:en, text:en.text, done:en.done })); });
-  }
-  const rank = it => (it.done ? 2 : 0) + (it.kind === "plan" ? 1 : 0);
-  byDay.forEach(list => list.sort((a, b) => rank(a) - rank(b) || (a.kind === "plan" && b.kind === "plan" ? ((a.entry.s || "99") < (b.entry.s || "99") ? -1 : 1) : 0)));
-  return byDay;
-}
-// New instruction from the calendar: for the one other person I am looking at, otherwise for myself.
-function addInstruction(date){
-  const others = calMids().filter(m => m.id !== S.me);
-  openTask(null, { owner: others.length === 1 && calMids().length === 1 ? others[0].id : S.me, due: date, heading: t("newOrder") });
-}
-function calendarPage(){
-  const ms = calMids();
-  const sel = S.calDate || (S.calDate = today());
-  const ym = calMonthOf(sel);
-  const byDay = calItems(ms);
-  const go2 = d => { S.calDate = d; render(true); };
-  const goMonth = n => { const next = addMonths(ym, n); go2(next === calMonthOf(today()) ? today() : next + "-01"); };
-  const first = ym + "-01";
-  const start = addDays(first, -((parseD(first).getDay() + 6) % 7));
-  const last = addDays(addMonths(ym, 1) + "-01", -1);
-  const weeks = Math.ceil((diffDays(last, start) + 1) / 7);
-  const wd = I18N[S.lang].weekday;
-  const cls = d => { const n = parseD(d).getDay(); return n === 6 ? " sat" : n === 0 ? " sun" : ""; };
-
-  const people = h("div", { class:"cal-people", role:"group", "aria-label": t("calWho") },
-    members().slice().sort((a, b) => (b.id === S.me) - (a.id === S.me)).map(m => h("label", { class:"cal-person" + (S.calSet.has(m.id) ? " on" : "") },
-      h("input", { type:"checkbox", checked: S.calSet.has(m.id) || null, onchange: e => { const s = new Set(S.calSet); e.target.checked ? s.add(m.id) : s.delete(m.id); setCalMids([...s]); } }),
-      avatar(m, "sm"), h("span", { text: m.name + (m.id === S.me ? ` (${t("you")})` : "") }))),
-    members().length > 1 ? h("button", { class:"linkbtn", onclick: () => setCalMids(ms.length === members().length ? [S.me] : members().map(m => m.id)), text: ms.length === members().length ? t("calOnlyMe") : t("calAll") }) : null);
-
-  const nav = h("div", { class:"datebar" },
-    h("button", { class:"iconbtn", "aria-label": t("calPrev"), onclick: () => goMonth(-1) }, icon("left")),
-    h("span", { class:"cur", text: fmtDate(first, { year:"numeric", month:"long" }) }),
-    h("button", { class:"iconbtn", "aria-label": t("calNext"), onclick: () => goMonth(1) }, icon("right")),
-    sel !== today() ? h("button", { class:"btn sm", onclick: () => go2(today()), text: t("todayBtn") }) : null);
-
-  const grid = h("div", { class:"cal-grid" },
-    [1,2,3,4,5,6,0].map(n => h("div", { class:"cal-wd" + (n === 6 ? " sat" : n === 0 ? " sun" : ""), text: wd[n] })),
-    Array.from({ length: weeks * 7 }, (_, i) => {
-      const d = addDays(start, i), list = byDay.get(d) || [];
-      return h("button", { type:"button", class:"cal-day" + cls(d) + (calMonthOf(d) !== ym ? " out" : "") + (d === today() ? " is-today" : ""), "data-d": d, "aria-pressed": String(d === sel), "aria-label": `${fmtLong(d)} ${t("calCount", { n: list.length })}`, onclick: () => go2(d) },
-        h("b", { text: String(parseD(d).getDate()) }),
-        h("span", { class:"cal-chips" }, list.slice(0, 3).map(it => h("span", { class:"cal-chip" + (it.done ? " done" : "") + (it.kind === "task" && !it.done && d < today() ? " over" : "") + (it.kind === "plan" ? " plan" : ""), style:`--c:${it.m.color}`, text: (it.kind === "plan" && it.entry.s ? it.entry.s + " " : "") + it.text })),
-          list.length > 3 ? h("span", { class:"cal-more", text:"+" + (list.length - 3) }) : null),
-        h("span", { class:"cal-dots" }, list.slice(0, 4).map(it => h("i", { class: it.done ? "done" : "", style:`background:${it.m.color}` }))));
-    }));
-
-  const list = byDay.get(sel) || [];
-  const groups = ms.map(m => {
-    const tasks = list.filter(x => x.m.id === m.id && x.kind === "task").map(x => x.task);
-    const plans = list.filter(x => x.m.id === m.id && x.kind === "plan").map(x => x.entry);
-    if (!tasks.length && !plans.length) return null;
-    return h("div", { class:"cal-group" },
-      h("div", { class:"mini-h" }, avatar(m, "sm"), m.name),
-      plans.length ? h("ul", { class:"cal-plans" }, sortEntries(plans).map(en => h("li", { class: en.done ? "ok" : "" }, h("span", { class:"num", text: (en.s || "—") + (en.e ? "–" + en.e : "") }), h("span", { text: en.text })))) : null,
-      tasks.length ? h("div", { class:"tlist" }, tasks.map(x => taskCard(x, { ref: today() }))) : null);
-  }).filter(Boolean);
-  const side = card(fmtLong(sel), "calendar",
-    [!S.readonly ? h("button", { class:"btn sm primary", onclick: () => addInstruction(sel) }, icon("plus"), t("addOrder")) : null],
-    h("div", { class:"card-b" }, !ms.length ? h("div", { class:"empty", text: t("pickOne") }) : groups.length ? groups : h("div", { class:"empty", text: t("calNone") })), "cal-side");
-
-  const undated = ms.flatMap(m => tasksOf(m.id).filter(x => !x.done && !x.due)).sort(taskSort);
-  return h("div", {},
-    pageHead(t("grp_plan"), t("nav_calendar")),
-    people,
-    h("div", { class:"cal-layout" },
-      h("div", { class:"cal-main" }, nav, grid),
-      side,
-      undated.length ? card(t("calNoDue"), "list", [h("span", { class:"cnt", text: String(undated.length) })], h("div", { class:"card-b" }, h("div", { class:"tlist" }, undated.map(x => taskCard(x, { owner: ms.length > 1 })))), "cal-undated") : null));
+      h("div", { class:"home-col" }, newCard, schedCard),
+      h("div", { class:"home-col" }, taskCardEl, repCard)));
 }
 
 /* ================= what's new (shown once per device after an update) ================= */
-const NEWS = "3.2.0";
+const NEWS = "4.0.0";
 let newsShown = false;
 function openNews(){
   newsShown = true;
-  const items = [["calendar","news1"],["users","news2"],["plus","news3"]];
+  const items = [["calendar","news1"],["list","news2"],["pdf","news3"],["trash","news4"]];
   openSheet(t("newsTitle"), [
     h("ul", { class:"news" }, items.map(([ic, k]) => h("li", {}, icon(ic), h("div", {}, h("b", { text: t(k + "t") }), h("span", { text: t(k) }))))),
   ], [
     h("span", { class:"grow" }),
     h("button", { class:"btn ghost", type:"button", onclick: closeSheet, text: t("close") }),
-    h("button", { class:"btn primary", type:"button", text: t("newsOpen"), onclick: () => { closeSheet(); go("calendar"); } }),
+    h("button", { class:"btn primary", type:"button", text: t("newsOpen"), onclick: () => { closeSheet(); go("schedule/day"); } }),
   ], () => ls.set("gy-news", NEWS));
 }
 function maybeNews(){
@@ -1168,14 +1339,15 @@ function maybeNews(){
 
 /* ================= PLANNING ================= */
 function planPage(sub){
-  const subs = dayOn() ? ["tasks","day","report"] : ["tasks","report"];
+  const subs = ["tasks","report"];
   let acts = null;
   if (sub === "tasks" && !S.readonly) acts = h("button", { class:"btn primary", onclick: () => openTask(null, { owner: isWide() ? S.me : S.focus, due: today() }) }, icon("plus"), t("addTask"));
   if (sub === "report") acts = h("button", { class:"btn", onclick: () => copyText(reportText(members(), S.date)) }, icon("copy"), t("copyReport"));
   return h("div", {},
     pageHead(t("nav_plan"), t("plan_" + sub), acts),
     h("div", { class:"subnav" }, h("div", { class:"seg full" }, subs.map(s => h("button", { "aria-current": s === sub ? "page" : null, onclick: () => go("plan/" + s), text: t("plan_" + s) })))),
-    sub === "day" ? dayView() : sub === "report" ? reportView() : tasksView());
+    sub === "report" ? reportView() : tasksView(),
+    sub === "tasks" ? h("p", { class:"muted keep-note", text: t("keepNote") }) : null);
 }
 function memberChips(){
   return h("div", { class:"chips", role:"group" }, members().map(m => h("button", { class:"chip", type:"button", "aria-pressed": String(S.focus === m.id), onclick: () => { S.focus = m.id; render(true); } }, avatar(m, "sm"), m.name)));
@@ -1244,33 +1416,6 @@ function dateBar(){
     h("span", { class:"spacer" }),
     h("input", { class:"in", type:"date", value: S.date, "aria-label": t("exDate"), onchange: e => e.target.value && setD(e.target.value) }));
 }
-function weekStrip(ms){
-  const d0 = parseD(S.date); const dow = (d0.getDay() + 6) % 7; const mon = addDays(S.date, -dow);
-  const wd = I18N[S.lang].weekday;
-  return h("div", { class:"week" }, Array.from({ length:7 }, (_, i) => {
-    const ds = addDays(mon, i); const day = parseD(ds).getDay();
-    const dots = ms.filter(m => getDay(ds, m.id).entries?.length).map(m => h("i", { style:`background:${m.color}` }));
-    return h("button", { class:"wd" + (day === 6 ? " sat" : day === 0 ? " sun" : "") + (ds === today() ? " is-today" : ""), "aria-pressed": String(ds === S.date), onclick: () => { S.date = ds; render(true); } },
-      h("small", { text: wd[day] }), h("b", { text: String(parseD(ds).getDate()) }), h("span", { class:"dots" }, dots));
-  }));
-}
-function dayView(){
-  const ms = shownMembers();
-  const wrap = h("div");
-  if (!isWide()) wrap.append(memberChips());
-  wrap.append(dateBar(), weekStrip(members()));
-  wrap.append(h("div", { class:"cols", style:`grid-template-columns:repeat(${ms.length}, minmax(0,1fr))` }, ms.map(m => {
-    const entries = getDay(S.date, m.id).entries || [];
-    const dueList = tasksOf(m.id).filter(x => !x.done && x.due === S.date).sort(taskSort);
-    const doneList = tasksOf(m.id).filter(x => x.done && x.doneAt === S.date);
-    return h("section", { class:"card" },
-      h("div", { class:"col-h" }, avatar(m), h("b", { text: m.name }), m.id === S.me ? h("span", { class:"badge", text: t("you") }) : null, h("span", { class:"cnt", text: `${entries.filter(x => x.done).length}/${entries.length}` })),
-      h("div", { class:"card-b" }, agenda(m, S.date),
-        dueList.length ? h("div", {}, h("div", { class:"mini-h" }, icon("clock"), t("dueThatDay")), h("div", { class:"tlist" }, dueList.map(x => taskCard(x, { ref:S.date, note:false })))) : null,
-        doneList.length ? h("div", {}, h("div", { class:"mini-h" }, icon("check"), t("doneThatDay")), h("div", { class:"tlist" }, doneList.map(x => taskCard(x, { ref:S.date, note:false })))) : null));
-  })));
-  return wrap;
-}
 function reportView(){
   const wrap = h("div");
   wrap.append(dateBar());
@@ -1282,11 +1427,11 @@ function reportView(){
       h("div", { class:"col-h" }, avatar(m), h("b", { text: m.name }), m.id === S.me ? h("span", { class:"badge", text: t("you") }) : null),
       h("div", { class:"card-b" },
         h("div", { class:"stat-row" },
-          dayOn() ? h("div", { class:"stat" }, h("b", { text: `${r.entries.filter(x => x.done).length}/${r.entries.length}` }), h("small", { text: t("st_plans") })) : null,
+          h("div", { class:"stat" }, h("b", { text: String(r.entries.length) }), h("small", { text: t("st_plans") })),
           h("div", { class:"stat ok" }, h("b", { text: String(r.done.length) }), h("small", { text: t("st_done") })),
           h("div", { class:"stat" + (overN ? " over" : "") }, h("b", { text: String(r.open.length) }), h("small", { text: overN ? `${t("st_open")} · ${t("st_over")} ${overN}` : t("st_open") }))),
-        !dayOn() ? null : h("div", {}, h("div", { class:"mini-h" }, icon("clock"), t("plans")),
-          r.entries.length ? h("ul", {}, r.entries.map(en => h("li", { class: en.done ? "ok" : "" }, h("span", { class:"mk", text: en.done ? "✓" : "・" }), h("span", { class:"num muted", style:"font-size:12px;flex:none", text: (en.s || "") + (en.e ? "–" + en.e : "") }), h("span", { text: en.text })))) : h("div", { class:"empty", text: t("none") })),
+        h("div", {}, h("div", { class:"mini-h" }, icon("clock"), t("plans")),
+          r.entries.length ? h("ul", {}, r.entries.map(en => h("li", { class: en.done ? "ok" : "" }, h("span", { class:"mk", text: en.done ? "✓" : "・" }), h("span", { class:"num muted", style:"font-size:12px;flex:none", text: whenLabel(en) }), h("span", { text: en.text })))) : h("div", { class:"empty", text: t("none") })),
         h("div", {}, h("div", { class:"mini-h" }, icon("check"), t("doneTasks")),
           r.done.length ? h("ul", {}, r.done.map(x => h("li", { class:"ok" }, h("span", { class:"mk", text:"✓" }), h("span", { text: x.title })))) : h("div", { class:"empty", text: t("none") })),
         r.open.length ? h("div", {}, h("div", { class:"mini-h" }, icon("list"), t("openTasks")),
@@ -1296,73 +1441,132 @@ function reportView(){
   return wrap;
 }
 
-/* ================= EXPORT (paper-sheet layout) ================= */
-const HOURS = Array.from({ length: 15 }, (_, i) => i + 6);   // 6:00 … 20:00
-function sheetModel(){
-  const o = S.ex, date = o.date;
-  const ms = members().filter(m => o.mids.has(m.id));
-  const slot = s => { if (!s) return null; const hh = parseInt(s, 10); return isNaN(hh) ? null : Math.min(20, Math.max(6, hh)); };
-  const ents = ms.map(m => sortEntries(getDay(date, m.id).entries || []));
-  const model = { date, ms, sections: [] };
-  if (o.day && dayOn()){
-    const rows = HOURS.map(hh => ({ label: `${hh}:00`, cells: ents.map(list => list.filter(en => slot(en.s) === hh).map(en => ({ time: en.s + (en.e ? "–" + en.e : ""), text: en.text, cls: en.done ? "ok" : "" }))) }));
-    const untimed = ents.map(list => list.filter(en => slot(en.s) === null).map(en => ({ time:"", text: en.text, cls: en.done ? "ok" : "" })));
-    if (untimed.some(l => l.length)) rows.push({ label: t("sheetNoTime"), cells: untimed });
-    model.sections.push({ kind:"day", title: t("sheetDay"), head: t("sheetTime"), rows });
-  }
-  if (o.tasks || o.done || o.note){
-    const rows = [];
-    if (o.tasks){
-      const noteLines = x => (x.note || "").split("\n").map(s => s.trim()).filter(Boolean).slice(0, 4);
-      const item = (x, b) => ({ time:"", text: x.title + (x.due && b !== "today" && b !== "overdue" ? `（${fmtShort(x.due)}）` : "") + (b === "overdue" ? `（${fmtShort(x.due)}〆）` : ""), sub: noteLines(x), cls: b === "overdue" ? "ov" : "", mark: b === "overdue" ? t("overdueMark") : "" });
-      ["today","3d","1w","later"].forEach(b => rows.push({ key:b, label: t("b_" + b), cells: ms.map(m => tasksOf(m.id).filter(x => !x.done).sort(taskSort)
-        .map(x => [x, bucketOf(x, date)]).filter(([, xb]) => xb === b || (b === "today" && xb === "overdue")).sort((p, q) => (p[1] === "overdue" ? 0 : 1) - (q[1] === "overdue" ? 0 : 1))
-        .map(([x, xb]) => item(x, xb))) }));
-    }
-    if (o.done) rows.push({ key:"done", label: t("sheetDone"), cells: ms.map(m => tasksOf(m.id).filter(x => x.done && x.doneAt === date).map(x => ({ time:"", text: "✓ " + x.title, cls:"" }))) });
-    if (o.note) rows.push({ key:"note", label: t("sheetMemo"), cells: ms.map(m => { const n = (getDay(date, m.id).note || "").trim(); return n ? [{ time:"", text: n, cls:"" }] : []; }) });
-    model.sections.push({ kind:"tasks", title: t("sheetTasks"), head: t("sheetDue"), rows });
-  }
-  return model;
+/* ================= EXPORT (PDF only; one sheet by default) ================= */
+const PAPER_MM = { a4:[210, 297], a3:[297, 420] };
+const PAPER_PX = { a4p:820, a4l:1180, a3p:1160, a3l:1650 };     // layout width that prints at about 8–9 pt
+const PDF_M = 7;
+function periodDays(){
+  const o = S.ex;
+  if (o.period === "day") return [o.date];
+  if (o.period === "week") return Array.from({ length: 7 }, (_, i) => addDays(mondayOf(o.date), i));
+  return monthDays(o.date).filter(d => calMonthOf(d) === calMonthOf(o.date));
 }
-const exFileBase = () => `${t("app")}_${S.ex.date}`;
-const sheetTitleOf = model => model.sections.some(x => x.kind === "day") ? t("sheetTitle") : t("sheetTasks");
-function paperEl(model){
-  const now = new Date();
-  const stamp = new Intl.DateTimeFormat(LOCALE[S.lang], { year:"numeric", month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit" }).format(now);
+function pageSpec(ms){
+  const o = S.ex;
+  const size = o.period === "month" && o.sched ? "a3" : "a4";      // a month of schedules needs the large sheet
+  const orient = o.orient !== "auto" ? o.orient : (o.sched && o.period !== "day") || ms.length > 4 ? "l" : "p";
+  const [a, b] = PAPER_MM[size];
+  return { size, orient, w: orient === "l" ? b : a, h: orient === "l" ? a : b, base: PAPER_PX[size + orient] };
+}
+const exMembers = () => members().filter(m => S.ex.mids.has(m.id));
+const periodText = () => S.ex.period === "day" ? fmtFull(S.ex.date) : periodLabel(S.ex.period, S.ex.date);
+
+const item = (cls, ...kids) => h("span", { class:"it" + (cls ? " " + cls : "") }, ...kids);
+const entryItem = (en, who) => h("span", { class:"it" + (en.done ? " ok" : ""), style: who ? `border-left:3px solid ${who.color};padding-left:4px` : null },
+  h("span", { class:"tm", text: en.slot ? t("slot_" + en.slot) : en.s ? en.s + (en.e ? "–" + en.e : "") : "" }), en.text);
+function paperTable(title, headRow, rows, widths, cls){
+  const n = headRow.length;
+  return h("div", { class:"pp-sec" }, h("table", { class: cls || null },
+    h("colgroup", {}, widths.map(w => h("col", { style: w ? `width:${w}px` : null }))),
+    h("thead", {}, h("tr", { class:"cap" }, h("th", { colspan: String(n), text: "■ " + title })), h("tr", {}, headRow.map(x => h("th", { class: x.cls || null, text: x.text })))),
+    h("tbody", {}, rows)));
+}
+const entriesFor = (date, m) => sortEntries(getDay(date, m.id).entries || []).filter(en => S.ex.doneSched || !en.done);
+function schedSection(ms){
+  const o = S.ex, wd = I18N[S.lang].weekday;
+  const weekdayOk = d => o.weekend || (parseD(d).getDay() % 6 !== 0);
+  if (o.period === "day"){
+    if (o.layout === "timeline") return h("div", { class:"pp-sec" },
+      h("div", { class:"pp-cap", text: "■ " + t("nav_schedule") }),
+      timeGrid(ms.map(m => ({ date:o.date, members:[m], head: h("b", { text: m.name }) })), { hourPx: 50, lo: 8, hi: 18, paper: true, showDone: o.doneSched }));
+    return paperTable(t("nav_schedule"), ms.map(m => ({ text: m.name })),
+      [h("tr", { class:"tall" }, ms.map(m => h("td", {}, entriesFor(o.date, m).map(en => entryItem(en)))))], ms.map(() => 0));
+  }
+  if (o.period === "week"){
+    const days = periodDays().filter(weekdayOk);
+    return paperTable(t("nav_schedule"), [{ text: t("who") }, ...days.map(d => ({ text: `${fmtShort(d)}（${wd[parseD(d).getDay()]}）` }))],
+      ms.map(m => h("tr", { class:"tall" }, h("th", { text: m.name }), days.map(d => h("td", {}, entriesFor(d, m).map(en => entryItem(en)))))), [86, ...days.map(() => 0)]);
+  }
+  const ym = calMonthOf(o.date);
+  const cols = [1,2,3,4,5,6,0].filter(n => o.weekend || n % 6 !== 0);
+  const days = monthDays(o.date).filter(weekdayOk);
+  const rows = [];
+  for (let i = 0; i < days.length; i += cols.length){
+    const week = days.slice(i, i + cols.length);
+    if (!week.some(d => calMonthOf(d) === ym)) continue;
+    rows.push(h("tr", { class:"tall" }, week.map(d => h("td", { class: calMonthOf(d) !== ym ? "out" : "" },
+      h("b", { class:"dn" + dayCls(d), text: String(parseD(d).getDate()) }),
+      calMonthOf(d) !== ym ? null : ms.flatMap(m => entriesFor(d, m).map(en => ({ m, en }))).sort((p, q) => sortKey(p.en) - sortKey(q.en))
+        .map(({ m, en }) => entryItem(ms.length > 1 ? { ...en, text: `${m.name}：${en.text}` } : en, m))))));
+  }
+  return paperTable(t("nav_schedule"), cols.map(n => ({ text: wd[n] })), rows, cols.map(() => 0), "month");
+}
+function taskSection(ms){
+  const o = S.ex, days = periodDays(), from = days[0], to = days[days.length - 1];
+  const lines = x => o.detail ? (x.note || "").split("\n").map(s => s.trim()).filter(Boolean).slice(0, 4) : [];
+  const row = (label, cells, cls) => h("tr", {}, h("th", { class: cls || null, text: label }), cells.map(items => h("td", {}, items)));
+  const taskItem = (x, overdue, showDue) => { const sub = lines(x); return item(overdue ? "ov" : "",
+    overdue ? h("span", { class:"ov", text: t("overdueMark") }) : null,
+    x.title + (showDue && x.due ? `（${fmtShort(x.due)}）` : ""),
+    sub.length ? h("span", { class:"sub", text: sub.map(s => "・" + s).join("\n") }) : null); };
+  const openOf = m => tasksOf(m.id).filter(x => !x.done).sort(taskSort);
+  const rows = [];
+  if (o.tasks){
+    if (o.period === "day"){
+      ["today","3d","1w","later"].forEach(b => rows.push(row(t("b_" + b), ms.map(m => openOf(m)
+        .map(x => [x, bucketOf(x, o.date)]).filter(([, xb]) => xb === b || (b === "today" && xb === "overdue"))
+        .map(([x, xb]) => taskItem(x, xb === "overdue", b !== "today" || xb === "overdue"))), b === "today" ? "b-today" : "")));
+    } else {
+      [["b_overdue", x => x.due && x.due < from], ["b_in", x => x.due && x.due >= from && x.due <= to], ["b_after", x => x.due && x.due > to], ["qNone", x => !x.due]]
+        .forEach(([k, f]) => rows.push(row(t(k), ms.map(m => openOf(m).filter(f).map(x => taskItem(x, k === "b_overdue", true))), k === "b_in" ? "b-today" : "")));
+    }
+  }
+  if (o.done) rows.push(row(t("sheetDone2"), ms.map(m => tasksOf(m.id).filter(x => x.done && x.doneAt >= from && x.doneAt <= to).map(x => item("", "✓ " + x.title + (o.period === "day" ? "" : `（${fmtShort(x.doneAt)}）`))))));
+  if (o.note) rows.push(row(t("sheetMemo"), ms.map(m => days.map(d => { const n = (getDay(d, m.id).note || "").trim(); return n ? item("", o.period === "day" ? n : `${fmtShort(d)} ${n}`) : null; }))));
+  if (!rows.length) return null;
+  return paperTable(t("plan_tasks"), [{ text: t("sheetDue") }, ...ms.map(m => ({ text: m.name }))], rows, [84, ...ms.map(() => 0)]);
+}
+function paperEl(){
+  const o = S.ex, ms = exMembers();
+  const stamp = new Intl.DateTimeFormat(LOCALE[S.lang], { year:"numeric", month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit" }).format(new Date());
+  const listOn = o.tasks || o.done || o.note;
+  const title = [o.sched ? t("nav_schedule") : null, listOn ? t("plan_tasks") : null].filter(Boolean).join(" ／ ");
   const p = h("div", { class:"paper" },
     h("div", { class:"pp-h" },
-      h("div", {}, h("h1", { text: sheetTitleOf(model) }), h("div", { class:"sub", text: `${t("app")} · ${model.ms.map(m => m.name).join("・")}` })),
-      h("div", { class:"dt" }, h("b", { text: fmtFull(model.date) }), h("small", { text: t("printedAt", { t: stamp }) }))));
-  model.sections.forEach(sec => {
-    const n = model.ms.length;
-    const labelW = sec.kind === "day" ? 64 : 84;
-    const table = h("table", {},
-      h("colgroup", {}, h("col", { style:`width:${labelW}px` }), model.ms.map(() => h("col", {}))),
-      h("thead", {},
-        h("tr", { class:"cap" }, h("th", { colspan: String(n + 1), text: "■ " + sec.title })),
-        h("tr", {}, h("th", { text: sec.head }), model.ms.map(m => h("th", { text: m.name })))),
-      h("tbody", {}, sec.rows.map(r => h("tr", { class: sec.kind === "day" ? "hr" : "" },
-        h("th", { class: r.key === "today" ? "b-today" : "", text: r.label }),
-        r.cells.map(items => h("td", {}, items.map(it => h("span", { class:"it" + (it.cls ? " " + it.cls : "") },
-          it.mark ? h("span", { class:"ov", text: it.mark }) : null,
-          it.time ? h("span", { class:"tm", text: it.time }) : null,
-          it.text,
-          it.sub?.length ? h("span", { style:"display:block;color:#555;font-size:11.5px", text: it.sub.map(s => "・" + s).join("\n") }) : null))))))));
-    p.append(h("div", { class:"pp-sec" }, table));
-  });
-  p.append(h("div", { class:"pp-foot" }, h("span", { text: t("app") }), h("span", { text: model.date })));
+      h("div", {}, h("h1", { text: title }), h("div", { class:"sub", text: `${t("app")} · ${ms.map(m => m.name).join("・")}` })),
+      h("div", { class:"dt" }, h("b", { text: periodText() }), h("small", { text: t("printedAt", { t: stamp }) }))),
+    o.sched ? schedSection(ms) : null,
+    listOn ? taskSection(ms) : null,
+    o.write ? h("div", { class:"pp-sec" }, h("div", { class:"pp-cap", text: "■ " + t("sheetWrite") }), h("div", { class:"pp-write" }, Array.from({ length: 5 }, () => h("i")))) : null,
+    h("div", { class:"pp-foot" }, h("span", { text: t("app") }), h("span", { text: periodText() })));
   return p;
+}
+// For one sheet: make the layout wider (so it wraps less) until it has the shape of the page.
+function fitPaper(paper, pg){
+  let w = pg.base; paper.style.width = w + "px"; paper.style.minHeight = "";
+  if (!S.ex.fit) return w;
+  const ratio = (pg.h - 2 * PDF_M) / (pg.w - 2 * PDF_M);
+  while (paper.offsetHeight > w * ratio && w < pg.base * 2.2){ w = Math.round(w * 1.06); paper.style.width = w + "px"; }
+  return w;
 }
 function fitPreview(){
   const wrap = document.querySelector(".preview-wrap"); const sc = document.querySelector(".preview-scale");
   if (!wrap || !sc) return;
   const paper = sc.firstElementChild; if (!paper) return;
-  const avail = wrap.clientWidth - (isWide() ? 32 : 16);
-  const k = Math.min(1, avail / 1000);
+  const pg = pageSpec(exMembers());
+  const w = fitPaper(paper, pg);
+  const tall = paper.offsetHeight;
+  const pageH = w * (pg.h - 2 * PDF_M) / (pg.w - 2 * PDF_M);
+  if (S.ex.fit && tall < pageH) paper.style.minHeight = Math.floor(pageH) + "px";
+  const k = Math.min(1, (wrap.clientWidth - (isWide() ? 32 : 16)) / w);
   sc.style.transform = `scale(${k})`;
-  sc.style.width = "1000px";
+  sc.style.width = w + "px";
   sc.style.height = (paper.offsetHeight * k) + "px";
+  const info = document.getElementById("ex-info");
+  if (info){
+    const pages = S.ex.fit ? 1 : Math.max(1, Math.ceil(tall / pageH - 0.01));
+    info.textContent = `${pg.size.toUpperCase()} ${t(pg.orient === "l" ? "or_l" : "or_p")} · ${t("pages", { n: pages })}` + (S.ex.fit && (w > pg.base * 1.45 || tall > pageH + 2) ? " · " + t("tinyWarn") : "");
+  }
 }
 function downloadBlob(blob, name){
   const url = URL.createObjectURL(blob);
@@ -1370,100 +1574,7 @@ function downloadBlob(blob, name){
   document.body.append(a); a.click();
   setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 4000);
 }
-/* ---- minimal XLSX writer (stored zip, inline strings) ---- */
-const CRC_T = (() => { const tb = new Uint32Array(256); for (let n = 0; n < 256; n++){ let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; tb[n] = c >>> 0; } return tb; })();
-function crc32(buf){ let c = 0xFFFFFFFF; for (let i = 0; i < buf.length; i++) c = CRC_T[(c ^ buf[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
-function zipStore(files, type){
-  const enc = new TextEncoder(); const parts = [], central = []; let off = 0;
-  for (const f of files){
-    const nm = enc.encode(f.name), data = typeof f.data === "string" ? enc.encode(f.data) : f.data;
-    const crc = crc32(data), sz = data.length;
-    const lh = new DataView(new ArrayBuffer(30));
-    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
-    lh.setUint16(10, 0, true); lh.setUint16(12, 0x21, true); lh.setUint32(14, crc, true); lh.setUint32(18, sz, true); lh.setUint32(22, sz, true);
-    lh.setUint16(26, nm.length, true); lh.setUint16(28, 0, true);
-    parts.push(new Uint8Array(lh.buffer), nm, data);
-    const ch = new DataView(new ArrayBuffer(46));
-    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
-    ch.setUint16(12, 0, true); ch.setUint16(14, 0x21, true); ch.setUint32(16, crc, true); ch.setUint32(20, sz, true); ch.setUint32(24, sz, true);
-    ch.setUint16(28, nm.length, true); ch.setUint32(42, off, true);
-    central.push(new Uint8Array(ch.buffer), nm);
-    off += 30 + nm.length + sz;
-  }
-  const csz = central.reduce((s, a) => s + a.length, 0);
-  const end = new DataView(new ArrayBuffer(22));
-  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true); end.setUint32(12, csz, true); end.setUint32(16, off, true);
-  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type });
-}
-const xesc = s => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
-const colL = i => { let s = ""; i++; while (i){ const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
-function buildXlsx(model){
-  const n = model.ms.length, last = n;                  // columns 0..n
-  const memberW = Math.max(22, Math.min(40, Math.round(96 / Math.max(1, n))));
-  const widths = [11, ...model.ms.map(() => memberW)];
-  const rows = [];                                       // {cells:[{v,s}], ht}
-  const merges = [];
-  const full = (v, s, ht) => { rows.push({ cells: Array.from({ length: n + 1 }, (_, i) => ({ v: i ? "" : v, s })), ht }); merges.push(`A${rows.length}:${colL(last)}${rows.length}`); };
-  const units = str => [...str].reduce((a, c) => a + (c.charCodeAt(0) > 255 ? 2 : 1), 0);
-  const fitLines = (txt, w) => txt.split("\n").reduce((a, line) => a + Math.max(1, Math.ceil(units(line) / Math.max(4, w - 1))), 0);
-  const stamp = new Intl.DateTimeFormat(LOCALE[S.lang], { year:"numeric", month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit" }).format(new Date());
-  full(sheetTitleOf(model), 1, 28);
-  full(`${fmtFull(model.date)}　　${t("app")} · ${model.ms.map(m => m.name).join("・")}　　${t("printedAt", { t: stamp })}`, 2, 18);
-  model.sections.forEach(sec => {
-    rows.push({ cells: [], ht: 10 });
-    full("■ " + sec.title, 3, 22);
-    rows.push({ cells: [{ v: sec.head, s: 4 }, ...model.ms.map(m => ({ v: m.name, s: 4 }))], ht: 20 });
-    sec.rows.forEach(r => {
-      const texts = r.cells.map(items => items.map(it => (it.mark || "") + (it.time ? it.time + " " : "") + it.text + (it.sub?.length ? "\n" + it.sub.map(s => "  ・" + s).join("\n") : "")).join("\n"));
-      const lines = Math.max(1, ...texts.map((tx, i) => tx ? fitLines(tx, widths[i + 1]) : 1));
-      const minH = sec.kind === "day" ? 20 : 34;
-      rows.push({ cells: [{ v: r.label, s: r.key === "today" ? 7 : 5 }, ...texts.map(tx => ({ v: tx, s: 6 }))], ht: Math.max(minH, lines * 14 + 6) });
-    });
-  });
-  const sheetRows = rows.map((r, ri) => {
-    const cells = r.cells.map((c, ci) => c.v === "" || c.v == null
-      ? `<c r="${colL(ci)}${ri + 1}" s="${c.s}"/>`
-      : `<c r="${colL(ci)}${ri + 1}" s="${c.s}" t="inlineStr"><is><t xml:space="preserve">${xesc(c.v)}</t></is></c>`).join("");
-    return `<row r="${ri + 1}" ht="${r.ht}" customHeight="1">${cells}</row>`;
-  }).join("");
-  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:${colL(last)}${rows.length}"/><sheetViews><sheetView workbookViewId="0" showGridLines="0" zoomScale="100"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("")}</cols><sheetData>${sheetRows}</sheetData><mergeCells count="${merges.length}">${merges.map(m => `<mergeCell ref="${m}"/>`).join("")}</mergeCells><printOptions horizontalCentered="1"/><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.2" footer="0.2"/><pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/></worksheet>`;
-  const F = (b, sz, color) => `<font>${b ? "<b/>" : ""}<sz val="${sz}"/>${color ? `<color rgb="${color}"/>` : ""}<name val="Yu Gothic"/><family val="3"/><charset val="128"/></font>`;
-  const thin = c => `<left style="thin"><color rgb="${c}"/></left><right style="thin"><color rgb="${c}"/></right><top style="thin"><color rgb="${c}"/></top><bottom style="thin"><color rgb="${c}"/></bottom><diagonal/>`;
-  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-<fonts count="7">${F(false,10)}${F(true,16)}${F(false,9,"FF555555")}${F(true,12)}${F(true,10,"FFFFFFFF")}${F(true,10)}${F(true,10,"FFA23C00")}</fonts>
-<fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF1F0EC"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF2B2F36"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFDE4D3"/><bgColor indexed="64"/></patternFill></fill></fills>
-<borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border><border>${thin("FF777777")}</border><border><left/><right/><top/><bottom style="medium"><color rgb="FF111111"/></bottom><diagonal/></border></borders>
-<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="8">
-<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>
-<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>
-<xf numFmtId="0" fontId="3" fillId="0" borderId="2" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="bottom"/></xf>
-<xf numFmtId="0" fontId="4" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
-<xf numFmtId="0" fontId="5" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
-<xf numFmtId="0" fontId="6" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-</cellXfs>
-<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
-</styleSheet>`;
-  const sheetName = xesc(model.date);
-  const files = [
-    { name:"[Content_Types].xml", data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>` },
-    { name:"_rels/.rels", data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
-    { name:"xl/workbook.xml", data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${sheetName}" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">'${sheetName}'!$A$1:$${colL(last)}$${rows.length}</definedName></definedNames></workbook>` },
-    { name:"xl/_rels/workbook.xml.rels", data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
-    { name:"xl/styles.xml", data: styles },
-    { name:"xl/worksheets/sheet1.xml", data: sheet },
-  ];
-  return zipStore(files, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-}
-/* ---- PDF: html2canvas + jsPDF (loaded only when needed), page breaks between table rows ---- */
+/* ---- PDF: html2canvas + jsPDF (loaded only when needed) ---- */
 const loadScript = src => new Promise((res, rej) => {
   const s = document.createElement("script"); s.src = src;
   const tm = setTimeout(() => rej(new Error("timeout " + src)), 20000);
@@ -1474,25 +1585,33 @@ async function ensurePdfLibs(){
   if (!window.html2canvas) await loadScript("https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js");
   if (!window.jspdf) await loadScript("https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js");
 }
-async function buildPdf(model){
+async function buildPdf(){
   await ensurePdfLibs();
-  const host = h("div", { style:"position:fixed;left:-12000px;top:0;width:1000px;background:#fff" });
-  const paper = paperEl(model); paper.style.boxShadow = "none"; host.append(paper); document.body.append(host);
+  const pg = pageSpec(exMembers());
+  const host = h("div", { style:"position:fixed;left:-20000px;top:0;background:#fff" });
+  const paper = paperEl(); paper.style.boxShadow = "none"; host.append(paper); document.body.append(host);
   try {
     if (document.fonts?.ready) await document.fonts.ready;
-    const canvas = await window.html2canvas(paper, { scale: 2, backgroundColor:"#ffffff", logging:false });
-    const scale = canvas.width / paper.offsetWidth;
-    const top0 = paper.getBoundingClientRect().top;
-    const breaks = [...paper.querySelectorAll(".pp-sec, tbody tr, .pp-foot")].map(el => Math.round((el.getBoundingClientRect().top - top0) * scale));
-    breaks.push(canvas.height);
-    const pdf = new window.jspdf.jsPDF({ unit:"mm", format:"a4", orientation:"portrait", compress:true });
-    const M = 8, cw = 210 - 2 * M, chMax = 297 - 2 * M, pxPerMm = canvas.width / cw, pageH = chMax * pxPerMm;
+    const w = fitPaper(paper, pg);
+    const cw = pg.w - 2 * PDF_M, chMax = pg.h - 2 * PDF_M;
+    const scale = Math.min(2.5, Math.max(1.3, cw / 25.4 * 200 / w));          // about 200 dpi on paper
+    const canvas = await window.html2canvas(paper, { scale, backgroundColor:"#ffffff", logging:false, windowWidth: Math.max(innerWidth, w + 40) });
+    const pdf = new window.jspdf.jsPDF({ unit:"mm", format: pg.size, orientation: pg.orient === "l" ? "landscape" : "portrait", compress:true });
+    if (S.ex.fit){
+      const k = Math.min(cw / canvas.width, chMax / canvas.height);
+      const iw = canvas.width * k, ih = canvas.height * k;
+      pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", PDF_M + (cw - iw) / 2, PDF_M, iw, ih);
+      return pdf.output("blob");
+    }
+    const rs = canvas.width / paper.offsetWidth, top0 = paper.getBoundingClientRect().top;
+    const breaks = [...paper.querySelectorAll(".pp-sec, tbody tr, .pp-foot")].map(el => Math.round((el.getBoundingClientRect().top - top0) * rs));
+    const pxPerMm = canvas.width / cw, pageH = chMax * pxPerMm;
     const slices = []; let y = 0;
     while (y < canvas.height - 2){
       const end = y + pageH;
       if (end >= canvas.height){ slices.push([y, canvas.height]); break; }
       const cand = breaks.filter(b => b > y + 40 && b <= end);
-      const cut = cand.length ? Math.max(...cand) : end;
+      const cut = cand.length ? Math.max(...cand) : Math.floor(end);
       slices.push([y, cut]); y = cut;
     }
     slices.forEach(([a, b], i) => {
@@ -1500,61 +1619,68 @@ async function buildPdf(model){
       const c = document.createElement("canvas"); c.width = canvas.width; c.height = b - a;
       const cx = c.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, c.width, c.height);
       cx.drawImage(canvas, 0, a, canvas.width, b - a, 0, 0, canvas.width, b - a);
-      pdf.addImage(c.toDataURL("image/jpeg", 0.92), "JPEG", M, M, cw, (b - a) / pxPerMm);
-      if (slices.length > 1){ pdf.setFontSize(8); pdf.setTextColor(120); pdf.text(`${i + 1} / ${slices.length}`, 210 - M, 297 - 4, { align:"right" }); }
+      pdf.addImage(c.toDataURL("image/jpeg", 0.92), "JPEG", PDF_M, PDF_M, cw, (b - a) / pxPerMm);
+      if (slices.length > 1){ pdf.setFontSize(8); pdf.setTextColor(120); pdf.text(`${i + 1} / ${slices.length}`, pg.w - PDF_M, pg.h - 3, { align:"right" }); }
     });
     return pdf.output("blob");
   } finally { host.remove(); }
 }
-function printSheet(model){
+// Fallback when the PDF libraries cannot be loaded: the browser's own "save as PDF".
+function printSheet(){
   let root = document.getElementById("print-root");
   if (!root){ root = h("div", { id:"print-root" }); document.body.append(root); }
-  root.replaceChildren(paperEl(model));
+  const pg = pageSpec(exMembers());
+  let st = document.getElementById("print-page");
+  if (!st){ st = h("style", { id:"print-page" }); document.head.append(st); }
+  st.textContent = `@media print{@page{size:${pg.size.toUpperCase()} ${pg.orient === "l" ? "landscape" : "portrait"};margin:${PDF_M}mm}}`;
+  root.replaceChildren(paperEl());
   setTimeout(() => window.print(), 80);
 }
-let exBusy = "";
-async function runExport(kind){
+let exBusy = false;
+const exReady = () => S.ex.mids.size && (S.ex.sched || S.ex.tasks || S.ex.done || S.ex.note);
+async function runExport(){
   if (!S.ex.mids.size) return toast(t("pickOne"), true);
-  const model = sheetModel();
-  if (kind === "print") return printSheet(model);
-  exBusy = kind; render(true);
-  try {
-    if (kind === "xlsx"){ const name = exFileBase() + ".xlsx"; downloadBlob(buildXlsx(model), name); toast(t("made", { f: name })); }
-    else {
-      const name = exFileBase() + ".pdf";
-      try { downloadBlob(await buildPdf(model), name); toast(t("made", { f: name })); }
-      catch (e) { console.error(e); toast(t("pdfFail"), true); printSheet(model); }
-    }
-  } finally { exBusy = ""; render(true); }
+  if (!exReady()) return toast(t("pickContent"), true);
+  exBusy = true; render(true);
+  const name = `${t("app")}_${S.ex.date}_${t("v_" + S.ex.period)}.pdf`;
+  try { downloadBlob(await buildPdf(), name); toast(t("made", { f: name })); }
+  catch (e) { console.error(e); toast(t("pdfFail"), true); printSheet(); }
+  finally { exBusy = false; render(true); }
 }
 function exportPage(){
   const o = S.ex;
-  if (!o.mids) o.mids = new Set(members().map(m => m.id));
+  if (!o.mids) o.mids = new Set([S.me]);
   [...o.mids].forEach(id => { if (!mById(id)) o.mids.delete(id); });
-  const setD = d => { o.date = d; render(true); };
+  const set = (k, v) => { o[k] = v; if (k !== "date" && k !== "mids") ls.set("gy-ex", JSON.stringify({ ...o, date: undefined, mids: undefined })); render(true); };
   const opt = (label, checked, onChange) => h("label", { class:"opt" }, h("input", { type:"checkbox", checked: checked || null, onchange: onChange }), h("span", {}, label));
-  const busyIc = k => exBusy === k ? h("span", { class:"spin", style:"width:18px;height:18px" }) : null;
+  const check = (k, l) => opt(t(l), o[k], e => set(k, e.target.checked));
+  const seg = (k, list) => h("div", { class:"seg full", role:"group" }, list.map(([v, l]) => h("button", { type:"button", "data-v": v, "aria-pressed": String(o[k] === v), onclick: () => set(k, v), text: t(l) })));
+  const allOn = o.mids.size === members().length;
   const left = h("div", { style:"display:flex;flex-direction:column;gap:14px" },
-    card(t("exDate"), "calendar", null, h("div", { class:"card-b" },
+    card(t("exPeriod"), "calendar", null, h("div", { class:"card-b" },
+      seg("period", [["day","v_day"],["week","v_week"],["month","v_month"]]),
       h("div", { class:"datebar", style:"margin:0" },
-        h("button", { class:"iconbtn", "aria-label":"‹", onclick: () => setD(addDays(o.date, -1)) }, icon("left")),
-        h("span", { class:"cur", style:"flex:1", text: fmtLong(o.date) }),
-        h("button", { class:"iconbtn", "aria-label":"›", onclick: () => setD(addDays(o.date, 1)) }, icon("right"))),
+        h("button", { class:"iconbtn", "aria-label": t("prev"), onclick: () => set("date", stepPeriod(o.period, o.date, -1)) }, icon("left")),
+        h("span", { class:"cur", style:"flex:1", text: periodLabel(o.period, o.date) }),
+        h("button", { class:"iconbtn", "aria-label": t("next"), onclick: () => set("date", stepPeriod(o.period, o.date, 1)) }, icon("right"))),
       h("div", { style:"display:flex;gap:6px" },
-        h("input", { class:"in", type:"date", value: o.date, "aria-label": t("exDate"), onchange: e => e.target.value && setD(e.target.value) }),
-        h("button", { class:"btn", onclick: () => setD(today()), text: t("todayBtn") })))),
-    card(t("exMembers"), "users", null, h("div", { class:"card-b" }, h("div", { class:"opt-list" },
-      members().map(m => opt(h("span", { style:"display:inline-flex;align-items:center;gap:8px" }, avatar(m, "sm"), m.name), o.mids.has(m.id), e => { e.target.checked ? o.mids.add(m.id) : o.mids.delete(m.id); render(true); }))))),
+        h("input", { class:"in", type:"date", value: o.date, "aria-label": t("exDate"), onchange: e => e.target.value && set("date", e.target.value) }),
+        h("button", { class:"btn", onclick: () => set("date", today()), text: t("todayBtn") })))),
+    card(t("exMembers"), "users", members().length > 1 ? [h("button", { class:"linkbtn", onclick: () => { o.mids = new Set(allOn ? [S.me] : members().map(m => m.id)); render(true); }, text: allOn ? t("calOnlyMe") : t("calAll") })] : null,
+      h("div", { class:"card-b" }, h("div", { class:"opt-list" },
+        members().map(m => opt(h("span", { style:"display:inline-flex;align-items:center;gap:8px" }, avatar(m, "sm"), m.name), o.mids.has(m.id), e => { e.target.checked ? o.mids.add(m.id) : o.mids.delete(m.id); render(true); }))))),
     card(t("exContents"), "list", null, h("div", { class:"card-b" }, h("div", { class:"opt-list" },
-      [["day","inc_day"],["tasks","inc_tasks"],["done","inc_done"],["note","inc_note"]].filter(([k]) => k !== "day" || dayOn()).map(([k, l]) => opt(t(l), o[k], e => { o[k] = e.target.checked; render(true); }))))),
-    card(t("exFormat"), "download", null, h("div", { class:"card-b ex-actions" },
-      h("button", { class:"btn primary lg", disabled: !!exBusy, onclick: () => runExport("xlsx") }, busyIc("xlsx") || icon("xls"), exBusy === "xlsx" ? t("generating") : t("dlExcel"), h("small", { text:".xlsx" })),
-      h("button", { class:"btn dark lg", disabled: !!exBusy, onclick: () => runExport("pdf") }, busyIc("pdf") || icon("pdf"), exBusy === "pdf" ? t("generating") : t("dlPdf"), h("small", { text:".pdf" })),
-      h("button", { class:"btn lg", onclick: () => runExport("print") }, icon("printer"), t("doPrint")))));
-  const model = o.mids.size ? sheetModel() : null;
-  const right = card(t("preview"), "file", null,
+      check("sched", "nav_schedule"), check("tasks", "inc_tasks"), check("done", "inc_done2"), check("note", "inc_note")))),
+    card(t("exOptions"), "gear", null, h("div", { class:"card-b" },
+      h("div", { class:"opt-list" },
+        check("fit", "opt_fit"), check("detail", "opt_detail"), check("doneSched", "opt_doneSched"),
+        o.period !== "day" ? check("weekend", "opt_weekend") : null, check("write", "opt_write")),
+      o.period === "day" && o.sched ? h("div", { class:"field" }, h("span", { class:"lbl", text: t("exLayout") }), seg("layout", [["timeline","lay_timeline"],["list","lay_list"]])) : null,
+      h("div", { class:"field" }, h("span", { class:"lbl", text: t("exOrient") }), seg("orient", [["auto","or_auto"],["p","or_p"],["l","or_l"]])))),
+    h("button", { class:"btn primary lg", disabled: exBusy || null, onclick: runExport }, exBusy ? h("span", { class:"spin", style:"width:18px;height:18px" }) : icon("pdf"), exBusy ? t("generating") : t("dlPdf")));
+  const right = card(t("preview"), "file", [h("span", { class:"cnt", id:"ex-info" })],
     h("div", { class:"card-b", style:"padding:0" }, h("div", { class:"preview-wrap", style:"border:0;border-radius:0 0 8px 8px" },
-      model ? h("div", { class:"preview-scale" }, paperEl(model)) : h("div", { class:"empty", text: t("pickOne") }))));
+      exReady() ? h("div", { class:"preview-scale" }, paperEl()) : h("div", { class:"empty", text: t(o.mids.size ? "pickContent" : "pickOne") }))));
   return h("div", {},
     pageHead(t("exportEyebrow"), t("exportTitle")),
     h("p", { class:"muted", style:"margin:-8px 0 16px", text: t("exportLead") }),
@@ -1655,17 +1781,9 @@ function setTeam(){
     transfer,
   ];
 }
-function setFeatures(){
-  const can = isMgr() && !S.readonly;
-  const sw = h("label", { class:"switch" + (can ? "" : " off") },
-    h("input", { type:"checkbox", role:"switch", checked: dayOn() || null, disabled: !can || null, onchange: e => saveTeamField({ dayOn: e.target.checked }) }), h("i"));
-  return h("div", { class:"card" }, h("div", { class:"card-h" }, icon("list"), h("h2", { text: t("features") })),
-    h("div", { class:"set-row" }, h("div", { class:"lab" }, h("b", { text: t("plan_day") }), h("small", { text: t("dayFeatureSub") }), !can ? h("small", { style:"display:block", text: t("featLocked") }) : null), h("div", { class:"ctl" }, sw)));
-}
 function setDisplay(){
   const langs = [["ja","日本語","Japanese"],["zh","中文（简体）","Chinese"],["en","English","英語"]];
   return [
-    setFeatures(),
     h("div", { class:"card" }, h("div", { class:"card-h" }, icon("globe"), h("h2", { text: t("language") })), h("div", { class:"card-b" },
       h("div", { class:"lang-cards" }, langs.map(([k, a, b]) => h("button", { class:"lang-card", "aria-pressed": String(S.lang === k), onclick: () => setLang(k) }, h("b", { text: a }), h("small", { text: b })))))),
     h("div", { class:"card" }, h("div", { class:"card-h" }, icon("phone"), h("h2", { text: t("appearance") })), h("div", { class:"card-b" },
@@ -1899,7 +2017,7 @@ function folderCard(){
 async function boot(){
   applyTheme();
   if (!curPath){ curPath = "home"; try { history.replaceState(null, "", "#/home"); } catch {} }
-  { const r = route(); if (r.page !== "settings") S.lastMain = r.page + (r.page === "plan" ? "/" + r.sub : ""); }
+  { const r = route(); if (r.page !== "settings") S.lastMain = r.page + (r.sub ? "/" + r.sub : ""); }
   draw();
   const cfg = window.DANDORI_CONFIG || window.GY_CONFIG;
   if (cfg?.backend === "table"){
@@ -1916,7 +2034,7 @@ async function boot(){
   const timer = setTimeout(() => { if (!(final.team && final.tasks && final.days) && store.mode === "remote"){ S.sync = "offline"; render(); } }, 10000);
   const mark = (k, meta) => {
     S.got[k] = true; fsSchedule();
-    if (!meta?.fromCache){ final[k] = true; if (final.team && final.tasks && final.days){ clearTimeout(timer); if (S.sync !== "local") S.sync = "synced"; } }
+    if (!meta?.fromCache){ final[k] = true; if (final.team && final.tasks && final.days){ clearTimeout(timer); if (S.sync !== "local") S.sync = "synced"; setTimeout(purgeOld, 1500); } }
     render();
   };
   const onErr = e => { clearTimeout(timer); S.sync = "offline"; toast(t("s_offline") + (e?.code ? ` (${e.code})` : ""), true); render(); };
@@ -1926,6 +2044,7 @@ async function boot(){
   }, onErr);
   store.watchCol("tasks", (list, meta) => { S.tasks = new Map(list.map(x => [x.id, { ...x.data, id: x.id }])); mark("tasks", meta); }, onErr);
   store.watchCol("days", (list, meta) => { S.days = new Map(list.map(x => [x.id, x.data])); mark("days", meta); }, onErr);
+  setInterval(() => { if (final.tasks && S.sync !== "offline") purgeOld(); }, 3600000);
   setInterval(() => { if (route().page !== "export") render(); }, 60000);   // keep "now" line and relative dates fresh
 }
 boot();

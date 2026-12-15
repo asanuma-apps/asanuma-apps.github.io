@@ -1,5 +1,5 @@
 // Offline shell. Records always come live from Azure Storage (another origin, never cached here).
-const V = "yotei-202612150912";
+const V = "yotei-202612150946";
 const SHELL = ["./", "./index.html", "./app.css", "./app.js", "./i18n.js", "./config.js", "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./logo.jpg"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k.startsWith(V.split("-")[0] + "-")).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
