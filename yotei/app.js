@@ -3,10 +3,10 @@
      config/team            {members:[{id,name,role:'manager'|'member',level?,color,pin?}], sysAdmin?, dayOn?}
      tasks/{id}             {title,note,owner,createdBy,due|null,done,doneAt,doneTs,images:[ref],createdAt,updatedAt,updatedBy}
      days/{date}_{memberId} {date,member,entries:[{id,s,e,text,done}],note}
-   Routes: #/home  #/plan/tasks|day|report  #/export  #/settings/profile|team|display|app */
+   Routes: #/home  #/calendar  #/plan/tasks|day|report  #/export  #/settings/profile|team|display|app */
 (() => {
 "use strict";
-const VERSION = "3.1.0";
+const VERSION = "3.2.0";
 const I18N = window.GY_I18N;
 { const nm = (window.DANDORI_CONFIG || window.GY_CONFIG)?.appName; if (nm) Object.values(I18N).forEach(L => { L.app = nm; }); }
 const LOCALE = { ja:"ja-JP", zh:"zh-CN", en:"en-US" };
@@ -136,7 +136,7 @@ function applyTheme(){
 let curPath = (location.hash || "").replace(/^#\/?/, "");
 function route(){
   const p = curPath.split("/");
-  const page = ["home","plan","export","settings"].includes(p[0]) ? p[0] : "home";
+  const page = ["home","calendar","plan","export","settings"].includes(p[0]) ? p[0] : "home";
   let sub = p[1] || "";
   if (page === "plan" && !["tasks","day","report"].includes(sub)) sub = S.planSub;
   if (page === "plan" && sub === "day" && !dayOn()) sub = "tasks";
@@ -641,8 +641,10 @@ function draw(){
       bnavEl(r))));
   if (r.page === "export") requestAnimationFrame(fitPreview);
   if (Math.abs(scrollY - y) > 2) scrollTo(0, y);
+  maybeNews();
 }
 function pageBody(r){
+  if (r.page === "calendar") return calendarPage();
   if (r.page === "plan") return planPage(r.sub);
   if (r.page === "export") return exportPage();
   return homePage();
@@ -650,6 +652,7 @@ function pageBody(r){
 function pageTitle(r){
   if (r.page === "plan") return t("plan_" + r.sub);
   if (r.page === "export") return t("exportTitle");
+  if (r.page === "calendar") return t("nav_calendar");
   return t("app");
 }
 function railEl(r){
@@ -660,6 +663,7 @@ function railEl(r){
     h("div", { class:"me" }, avatar(me), h("div", { style:"min-width:0" }, h("b", { text: me.name }), h("small", { text: roleText(me) }))),
     h("div", { class:"grp", text: t("grp_main") }),
     link("home", "home", t("nav_home"), r.page === "home", null, na ? h("span", { class:"pill", text:String(na) }) : null),
+    link("calendar", "calendar", t("nav_calendar"), r.page === "calendar"),
     h("div", { class:"grp", text: t("grp_plan") }),
     link("plan/tasks", "list", t("plan_tasks"), r.page === "plan" && r.sub === "tasks"),
     dayOn() ? link("plan/day", "calendar", t("plan_day"), r.page === "plan" && r.sub === "day") : null,
@@ -684,7 +688,8 @@ function bnavEl(r){
   const b = (path, ic, label, cur, dot) => h("button", { class: dot ? "dot-badge" : null, "aria-current": cur ? "page" : null, onclick: () => go(path) }, icon(ic), label);
   return h("nav", { class:"bnav", "aria-label":"Main" },
     b("home", "home", t("nav_home"), r.page === "home", na > 0),
-    b("plan/" + S.planSub, "calendar", t("nav_plan"), r.page === "plan"),
+    b("calendar", "calendar", t("nav_calendar"), r.page === "calendar"),
+    b("plan/" + S.planSub, "list", t("nav_plan"), r.page === "plan"),
     b("export", "sheet", t("nav_export"), r.page === "export"));
 }
 function banners(){
@@ -887,7 +892,7 @@ function openTask(tk, preset){
     h("button", { class:"btn ghost", type:"button", onclick: closeSheet, text: t("cancel") }),
     saveBtn,
   ] : [h("span", { class:"grow" }), h("button", { class:"btn", type:"button", onclick: closeSheet, text: t("close") })];
-  openSheet(isNew ? t("newTask") : t("editTask"), body, footer, () => { if (!saved) added.forEach(dropImage); });
+  openSheet(isNew ? preset?.heading || t("newTask") : t("editTask"), body, footer, () => { if (!saved) added.forEach(dropImage); });
   if (isNew) setTimeout(() => title.focus(), 60);
 }
 
@@ -1046,6 +1051,119 @@ function homePage(){
     h("div", { class:"home-grid" },
       dayOn() ? h("div", { class:"home-col" }, newCard, dayCard) : h("div", { class:"home-col" }, newCard, taskCardEl),
       dayOn() ? h("div", { class:"home-col" }, taskCardEl, repCard) : h("div", { class:"home-col" }, repCard)));
+}
+
+/* ================= CALENDAR (tasks and day plans on a month grid) ================= */
+// Nothing is copied: the calendar reads the same tasks and day records, so it is always in step.
+const calMonthOf = d => d.slice(0, 7);
+const addMonths = (ym, n) => { const [y, m] = ym.split("-").map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth()+1)}`; };
+// Whose items are shown: myself only until I tick others. Kept per signed-in member on this device.
+function calMids(){
+  if (S.calFor !== S.me){
+    let saved = null; try { saved = JSON.parse(ls.get("gy-cal-" + S.me, "null")); } catch {}
+    S.calSet = new Set(Array.isArray(saved) ? saved : [S.me]); S.calFor = S.me;
+  }
+  return members().filter(m => S.calSet.has(m.id)).sort((a, b) => (b.id === S.me) - (a.id === S.me));
+}
+function setCalMids(ids){ S.calSet = new Set(ids); ls.set("gy-cal-" + S.me, JSON.stringify([...ids])); render(true); }
+function calItems(ms){
+  const byDay = new Map();
+  const add = (date, it) => { if (!byDay.has(date)) byDay.set(date, []); byDay.get(date).push(it); };
+  ms.forEach(m => tasksOf(m.id).forEach(x => {
+    const date = x.due || (x.done ? x.doneAt : null);
+    if (date) add(date, { kind:"task", m, task:x, text:x.title, done:x.done });
+  }));
+  if (dayOn()){
+    const ids = new Map(ms.map(m => [m.id, m]));
+    S.days.forEach(day => { const m = ids.get(day.member); if (m) (day.entries || []).forEach(en => add(day.date, { kind:"plan", m, entry:en, text:en.text, done:en.done })); });
+  }
+  const rank = it => (it.done ? 2 : 0) + (it.kind === "plan" ? 1 : 0);
+  byDay.forEach(list => list.sort((a, b) => rank(a) - rank(b) || (a.kind === "plan" && b.kind === "plan" ? ((a.entry.s || "99") < (b.entry.s || "99") ? -1 : 1) : 0)));
+  return byDay;
+}
+// New instruction from the calendar: for the one other person I am looking at, otherwise for myself.
+function addInstruction(date){
+  const others = calMids().filter(m => m.id !== S.me);
+  openTask(null, { owner: others.length === 1 && calMids().length === 1 ? others[0].id : S.me, due: date, heading: t("newOrder") });
+}
+function calendarPage(){
+  const ms = calMids();
+  const sel = S.calDate || (S.calDate = today());
+  const ym = calMonthOf(sel);
+  const byDay = calItems(ms);
+  const go2 = d => { S.calDate = d; render(true); };
+  const goMonth = n => { const next = addMonths(ym, n); go2(next === calMonthOf(today()) ? today() : next + "-01"); };
+  const first = ym + "-01";
+  const start = addDays(first, -((parseD(first).getDay() + 6) % 7));
+  const last = addDays(addMonths(ym, 1) + "-01", -1);
+  const weeks = Math.ceil((diffDays(last, start) + 1) / 7);
+  const wd = I18N[S.lang].weekday;
+  const cls = d => { const n = parseD(d).getDay(); return n === 6 ? " sat" : n === 0 ? " sun" : ""; };
+
+  const people = h("div", { class:"cal-people", role:"group", "aria-label": t("calWho") },
+    members().slice().sort((a, b) => (b.id === S.me) - (a.id === S.me)).map(m => h("label", { class:"cal-person" + (S.calSet.has(m.id) ? " on" : "") },
+      h("input", { type:"checkbox", checked: S.calSet.has(m.id) || null, onchange: e => { const s = new Set(S.calSet); e.target.checked ? s.add(m.id) : s.delete(m.id); setCalMids([...s]); } }),
+      avatar(m, "sm"), h("span", { text: m.name + (m.id === S.me ? ` (${t("you")})` : "") }))),
+    members().length > 1 ? h("button", { class:"linkbtn", onclick: () => setCalMids(ms.length === members().length ? [S.me] : members().map(m => m.id)), text: ms.length === members().length ? t("calOnlyMe") : t("calAll") }) : null);
+
+  const nav = h("div", { class:"datebar" },
+    h("button", { class:"iconbtn", "aria-label": t("calPrev"), onclick: () => goMonth(-1) }, icon("left")),
+    h("span", { class:"cur", text: fmtDate(first, { year:"numeric", month:"long" }) }),
+    h("button", { class:"iconbtn", "aria-label": t("calNext"), onclick: () => goMonth(1) }, icon("right")),
+    sel !== today() ? h("button", { class:"btn sm", onclick: () => go2(today()), text: t("todayBtn") }) : null);
+
+  const grid = h("div", { class:"cal-grid" },
+    [1,2,3,4,5,6,0].map(n => h("div", { class:"cal-wd" + (n === 6 ? " sat" : n === 0 ? " sun" : ""), text: wd[n] })),
+    Array.from({ length: weeks * 7 }, (_, i) => {
+      const d = addDays(start, i), list = byDay.get(d) || [];
+      return h("button", { type:"button", class:"cal-day" + cls(d) + (calMonthOf(d) !== ym ? " out" : "") + (d === today() ? " is-today" : ""), "data-d": d, "aria-pressed": String(d === sel), "aria-label": `${fmtLong(d)} ${t("calCount", { n: list.length })}`, onclick: () => go2(d) },
+        h("b", { text: String(parseD(d).getDate()) }),
+        h("span", { class:"cal-chips" }, list.slice(0, 3).map(it => h("span", { class:"cal-chip" + (it.done ? " done" : "") + (it.kind === "task" && !it.done && d < today() ? " over" : "") + (it.kind === "plan" ? " plan" : ""), style:`--c:${it.m.color}`, text: (it.kind === "plan" && it.entry.s ? it.entry.s + " " : "") + it.text })),
+          list.length > 3 ? h("span", { class:"cal-more", text:"+" + (list.length - 3) }) : null),
+        h("span", { class:"cal-dots" }, list.slice(0, 4).map(it => h("i", { class: it.done ? "done" : "", style:`background:${it.m.color}` }))));
+    }));
+
+  const list = byDay.get(sel) || [];
+  const groups = ms.map(m => {
+    const tasks = list.filter(x => x.m.id === m.id && x.kind === "task").map(x => x.task);
+    const plans = list.filter(x => x.m.id === m.id && x.kind === "plan").map(x => x.entry);
+    if (!tasks.length && !plans.length) return null;
+    return h("div", { class:"cal-group" },
+      h("div", { class:"mini-h" }, avatar(m, "sm"), m.name),
+      plans.length ? h("ul", { class:"cal-plans" }, sortEntries(plans).map(en => h("li", { class: en.done ? "ok" : "" }, h("span", { class:"num", text: (en.s || "—") + (en.e ? "–" + en.e : "") }), h("span", { text: en.text })))) : null,
+      tasks.length ? h("div", { class:"tlist" }, tasks.map(x => taskCard(x, { ref: today() }))) : null);
+  }).filter(Boolean);
+  const side = card(fmtLong(sel), "calendar",
+    [!S.readonly ? h("button", { class:"btn sm primary", onclick: () => addInstruction(sel) }, icon("plus"), t("addOrder")) : null],
+    h("div", { class:"card-b" }, !ms.length ? h("div", { class:"empty", text: t("pickOne") }) : groups.length ? groups : h("div", { class:"empty", text: t("calNone") })), "cal-side");
+
+  const undated = ms.flatMap(m => tasksOf(m.id).filter(x => !x.done && !x.due)).sort(taskSort);
+  return h("div", {},
+    pageHead(t("grp_plan"), t("nav_calendar")),
+    people,
+    h("div", { class:"cal-layout" },
+      h("div", { class:"cal-main" }, nav, grid),
+      side,
+      undated.length ? card(t("calNoDue"), "list", [h("span", { class:"cnt", text: String(undated.length) })], h("div", { class:"card-b" }, h("div", { class:"tlist" }, undated.map(x => taskCard(x, { owner: ms.length > 1 })))), "cal-undated") : null));
+}
+
+/* ================= what's new (shown once per device after an update) ================= */
+const NEWS = "3.2.0";
+let newsShown = false;
+function openNews(){
+  newsShown = true;
+  const items = [["calendar","news1"],["users","news2"],["plus","news3"]];
+  openSheet(t("newsTitle"), [
+    h("ul", { class:"news" }, items.map(([ic, k]) => h("li", {}, icon(ic), h("div", {}, h("b", { text: t(k + "t") }), h("span", { text: t(k) }))))),
+  ], [
+    h("span", { class:"grow" }),
+    h("button", { class:"btn ghost", type:"button", onclick: closeSheet, text: t("close") }),
+    h("button", { class:"btn primary", type:"button", text: t("newsOpen"), onclick: () => { closeSheet(); go("calendar"); } }),
+  ], () => ls.set("gy-news", NEWS));
+}
+function maybeNews(){
+  if (newsShown || sheetEl || ls.get("gy-news","") === NEWS) return;
+  newsShown = true; setTimeout(() => { if (!sheetEl && meM()) openNews(); else newsShown = false; }, 500);
 }
 
 /* ================= PLANNING ================= */
@@ -1568,7 +1686,7 @@ function setApp(){
         h("dt", { text: t("counts") }), h("dd", { text: t("countsVal", { a: S.tasks.size, b: S.days.size }) }),
         h("dt", { text: t("version") }), h("dd", { class:"num", text: VERSION }),
         h("dt", { text: t("developer") }), h("dd", { text: "YULUN copilot" })),
-      h("div", { class:"row-btns" }, h("button", { class:"btn", onclick: async () => { try { await store.refresh?.(); toast(t("reloaded")); } catch {} } }, icon("refresh"), t("reload"))))),
+      h("div", { class:"row-btns" }, h("button", { class:"btn", onclick: openNews }, icon("bell"), t("newsTitle")), h("button", { class:"btn", onclick: async () => { try { await store.refresh?.(); toast(t("reloaded")); } catch {} } }, icon("refresh"), t("reload"))))),
     backupCard(),
     folderCard(),
   ];
