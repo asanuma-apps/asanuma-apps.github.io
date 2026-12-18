@@ -5,6 +5,8 @@
      ktconfig/project   {name, period:{start,end}, company, sections:{month:{goals,legend,near,events,duty,remarks,list}, week:{…}}, updatedAt, updatedBy}
      ktconfig/team      {members:[{id,name,role:'admin'|'editor'}]}
      ktconfig/security  {salt, hash, iter}                     (PBKDF2-SHA256 of the edit key)
+     ktconfig/bottom    {order:[keys], rows:[{id,name,lines:[label…],flag:bool}], h:{events,witness:min px}}   (下部の欄: order + custom rows)
+     ktconfig/rv_{rowId} {v:{"YYYY-MM-DD":[line values]}}      (custom row values)
      ktconfig/holidays  {jp:true, sat:true, sun:true, custom:[{id,start,end,name,type:'off'|'work'}]}
      ktconfig/near      {days:{'YYYY-MM-DD':true}}             (近接作業の有無)
      ktareas/{id}       {name, parent|null, order, note, minLanes}
@@ -172,7 +174,7 @@ const S = {
   showFilter: false,
   auth: null,
   D: { areas:new Map(), vendors:new Map(), trades:new Map(), tasks:new Map(), events:new Map(), duty:new Map(), months:new Map(), notes:new Map(), marks:new Map(), witness:new Map(),
-       project:null, team:null, security:null, holidays:null, near:null },
+       project:null, team:null, security:null, holidays:null, near:null, bottom:null, rv:new Map() },
   got: {}, loaded: false,
   sync: "connecting", pending: 0,
   drag: null, portal: null,
@@ -445,7 +447,7 @@ function record(path, after){
 function applyLocal(path, data){
   const [col, id] = path.split("/"), k = KEY_OF[col];
   if (!k) return;
-  if (k === "config"){ if (["project","team","security","holidays","near"].includes(id)){ S.D[id] = data || null; resetDayCache(); } return; }
+  if (k === "config"){ if (["project","team","security","holidays","near","bottom"].includes(id)){ S.D[id] = data || null; resetDayCache(); } else if (id.startsWith("rv_")){ if (data) S.D.rv.set(id.slice(3), data); else S.D.rv.delete(id.slice(3)); } return; }
   if (data === undefined) S.D[k].delete(id);
   else S.D[k].set(id, k === "months" ? data : { ...data, id });
 }
@@ -956,6 +958,27 @@ function buildLayout(days, opts = {}){
   return rows;
 }
 function eventsIn(d0, d1){ return list("events").filter(e => e.start && (e.end || e.start) >= d0 && e.start <= d1).sort((a, b) => a.start < b.start ? -1 : 1); }
+/* ---- 下部の欄 (bottom rows): built-ins + user-defined rows, in a user-defined order ---- */
+const BOTTOM_BUILTIN = ["near","events","witness","duty"];
+const bottomRowDefs = () => (S.D.bottom?.rows || []).filter(r => r && r.id);
+const bottomKey = id => "r_" + id;
+function bottomOrder(){
+  const defs = bottomRowDefs(), all = [...BOTTOM_BUILTIN, ...defs.map(r => bottomKey(r.id))];
+  const ord = (S.D.bottom?.order || []).filter(k => all.includes(k));
+  return [...ord, ...all.filter(k => !ord.includes(k))];
+}
+const bottomDef = key => bottomRowDefs().find(r => bottomKey(r.id) === key);
+const bottomMinH = (key, def) => { const v = Number(S.D.bottom?.h?.[key]); return v > 0 ? v : def; };
+const rowVal = (id, d) => S.D.rv.get(id)?.v?.[d] || null;
+async function saveBottom(patch){
+  const cur = S.D.bottom || {}; const next = { ...cur, ...patch }; delete next.id;
+  S.D.bottom = next; render();
+  try { await write(`${COL.config}/bottom`, stamp(next)); } catch {}
+}
+async function saveRowVals(id, v){
+  const doc = { v }; S.D.rv.set(id, doc); render();
+  try { await write(`${COL.config}/rv_${id}`, stamp(doc)); } catch {}
+}
 function witnessIn(d0, d1){ return list("witness").filter(e => e.date && e.date >= d0 && e.date <= d1).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : String(a.time || "") < String(b.time || "") ? -1 : 1); }
 function dutyIn(d0, d1){ return list("duty").filter(e => e.start && (e.end || e.start) >= d0 && e.start <= d1).sort((a, b) => a.start < b.start ? -1 : 1); }
 const nearOn = d => !!S.D.near?.days?.[d];
@@ -1123,10 +1146,14 @@ function renderChart(host, opts = {}){
       h("div", { class:"grp-lab" + (single ? " single" : ""), title: g.name }, h("span", { text: single ? "" : g.name })),
       h("div", { class:"grp-rows" }, grows.map(r => rowEl(r, dw, laneH, idx, single, markEls(r.area.id, dw, days, cells))))));
   }
-  if (sec.near) body.append(nearRow(days, dw));
-  if (sec.events) body.append(eventsRow(days, dw, idx));
-  if (sec.witness) body.append(witnessRow(days, dw, idx));
-  if (sec.duty) body.append(dutyBlock(days, dw, idx));
+  for (const k of bottomOrder()){
+    if (!sec[k]) continue;
+    if (k === "near") body.append(nearRow(days, dw));
+    else if (k === "events") body.append(eventsRow(days, dw, idx));
+    else if (k === "witness") body.append(witnessRow(days, dw, idx));
+    else if (k === "duty") body.append(dutyBlock(days, dw, idx));
+    else { const def = bottomDef(k); if (def) body.append(customRow(def, days, dw)); }
+  }
   if (!opts.vendor) renderNotes(body, { dw, laneH, days, idx, tlW });
 
   /* horizontal position: jump to the period, else keep the day the user was looking at */
@@ -1526,40 +1553,70 @@ async function toggleNear(d){
   try { await write(`${COL.config}/near`, stamp(cur)); } catch {}
 }
 function eventsRow(days, dw, idx){
-  const d0 = days[0], d1 = days[days.length - 1];
-  const kids = [];
+  const d0 = days[0], d1 = days[days.length - 1], FS = 12, LH = 15;
+  const kids = [], cpl = w => Math.max(2, Math.floor((w - 12) / FS));
+  /* holiday / 休日作業 names: written horizontally at the top of the day when the column is wide enough */
+  let holH = 0; const hols = [];
   days.forEach((d, i) => {
     const di = dayInfo(d);
-    if (di.name && (di.kind === "hol" || di.kind === "custom" || di.kind === "work")) kids.push(h("div", { class:"ev-hol" + (di.kind === "work" ? " work" : ""), style:`left:${i*dw}px;width:${dw}px` }, h("span", { text: di.name })));
+    if (di.name && (di.kind === "hol" || di.kind === "custom" || di.kind === "work")){
+      const wide = dw >= 46, txt = (di.kind === "work" ? t("holTypeWork") + "：" : "") + di.name;
+      const hh = wide ? Math.ceil(txt.length / cpl(dw)) * LH + 6 : Math.min(txt.length, 9) * (FS + 1) + 8;
+      holH = Math.max(holH, hh); hols.push({ i, di, txt, wide });
+    }
   });
+  hols.forEach(({ i, di, txt, wide }) => kids.push(h("div", { class:"ev-hol" + (di.kind === "work" ? " work" : "") + (wide ? " wide" : ""), style:`left:${i*dw}px;width:${dw}px;height:${holH}px`, title: txt }, h("span", { text: txt }))));
   if (canEdit()) days.forEach((d, i) => kids.push(h("div", { class:"ev-slot", style:`left:${i*dw}px;width:${dw}px`, title: t("addEvent"), onclick: () => openEvent(null, d) })));
-  const evs = eventsIn(d0, d1); const laneEnd = [];
-  for (const ev of evs){
+  const laneEnd = [], laneH = [], items = [];
+  for (const ev of eventsIn(d0, d1)){
     const s = ev.start < d0 ? d0 : ev.start, e = (ev.end || ev.start) > d1 ? d1 : (ev.end || ev.start);
     let l = 0; while (laneEnd[l] != null && laneEnd[l] >= s) l++; laneEnd[l] = e;
     const x = idx.get(s) * dw, w = (idx.get(e) - idx.get(s) + 1) * dw;
-    const vertical = w < 60;
-    kids.push(h("button", { class:"ev" + (vertical ? " vert" : ""), style:`left:${x + 1}px;width:${w - 2}px;--c:${ev.color || "#1c2430"};${vertical ? `left:${x + 1 + l * 0}px` : `top:${4 + l * 22}px`}`, title: ev.name,
-      onclick: () => openEvent(ev.id) }, h("span", { text: ev.name })));
+    const vertical = w < 44, lines = vertical ? 1 : Math.max(1, Math.ceil(String(ev.name).length / cpl(w)));
+    const eh = vertical ? Math.min(String(ev.name).length, 12) * (FS + 1) + 10 : lines * LH + 8;
+    laneH[l] = Math.max(laneH[l] || 0, eh); items.push({ ev, l, x, w, vertical, eh });
   }
-  return secRow(h("b", { class:"big", text: t("events") }), "events", S.view === "week" ? 80 : 96, kids);
+  const y0 = (holH ? holH + 4 : 4), laneTop = []; let acc = y0; laneH.forEach((v, l) => { laneTop[l] = acc; acc += v + 4; });
+  for (const { ev, l, x, w, vertical } of items)
+    kids.push(h("button", { class:"ev" + (vertical ? " vert" : ""), style:`left:${x + 1}px;width:${w - 2}px;top:${laneTop[l]}px;height:${laneH[l]}px;--c:${ev.color || "#1c2430"}`, title: ev.name,
+      onclick: () => openEvent(ev.id) }, h("span", { text: ev.name })));
+  return secRow(h("b", { class:"big", text: t("events") }), "events", Math.max(bottomMinH("events", S.view === "week" ? 64 : 76), acc + 2), kids);
+}
+/* a user-defined row: one cell per day, one sub-line per label */
+function customRow(def, days, dw){
+  const lines = (def.lines && def.lines.length ? def.lines : [""]).slice(0, 8), cpl = Math.max(2, Math.floor((dw - 8) / 11.5));
+  const lh = lines.map((_, li) => Math.max(24, ...days.map(d => { const v = rowVal(def.id, d); const s = String(v?.[li] ?? ""); return s ? Math.ceil(s.length / cpl) * 14 + 8 : 0; })));
+  const top = []; let acc = 0; lh.forEach(v => { top.push(acc); acc += v; });
+  const kids = [];
+  days.forEach((d, i) => {
+    const off = dayInfo(d).off, v = rowVal(def.id, d);
+    if (off) kids.push(h("div", { class:"wit-off", style:`left:${i*dw}px;width:${dw}px` }));
+    lines.forEach((_, li) => { const s = String(v?.[li] ?? "");
+      const flag = def.flag && li === 0, cls = "rc" + (flag && s === "有" ? " yes" : flag && s === "無" ? " no" : "") + (canEdit() ? " editable" : "");
+      kids.push(h("div", { class:cls, style:`left:${i*dw}px;width:${dw}px;top:${top[li]}px;height:${lh[li]}px`, title: s || (def.name + (lines[li] ? " · " + lines[li] : "")), onclick: canEdit() ? () => openRowCell(def.id, d) : null }, h("span", { text: s })));
+    });
+  });
+  lines.forEach((_, li) => { if (li) kids.push(h("div", { class:"dt-line", style:`top:${top[li]}px` })); });
+  const lab = h("div", { class:"rc-lab" }, h("b", { class:"rc-name", text: def.name }),
+    lines.length > 1 || lines[0] ? h("div", { class:"rc-sub" }, lines.map((l, li) => h("span", { style:`height:${lh[li]}px`, title: l, text: l }))) : null);
+  return h("div", { class:"sec rowc", style:`height:${acc}px` }, lab, h("div", { class:"sec-tl", style:`height:${acc}px` }, kids), RM ? h("div", { class:"row-rm" }) : null);
 }
 const WIT_COL = { "": "#14181f", remote: "#1f6fd1", nexco: "#d7262b" };
 function witnessRow(days, dw, idx){
   const d0 = days[0], d1 = days[days.length - 1], narrow = dw < 58;
   const by = new Map(); for (const w of witnessIn(d0, d1)){ if (!by.has(w.date)) by.set(w.date, []); by.get(w.date).push(w); }
   const cpl = Math.max(3, Math.floor((dw - 12) / 11));                       // characters per line at 11px
-  const hOf = w => narrow ? 32 : 17 + 14 * ((w.place ? 1 : 0) + Math.max(w.text ? 1 : 0, Math.ceil(String(w.text || "").length / cpl))) + 4;
+  const hOf = w => narrow ? 32 : 17 + 14 * (Math.ceil(String(w.group || "").length / cpl) * (w.group ? 1 : 0) + Math.ceil(String(w.place || "").length / cpl) * (w.place ? 1 : 0) + Math.max(w.text ? 1 : 0, Math.ceil(String(w.text || "").length / cpl))) + 4;
   const tot = [...by.values()].map(a => a.reduce((s, w) => s + hOf(w) + 3, 0));
-  const H = Math.max(56, Math.max(0, ...tot) + 8), kids = [];
+  const H = Math.max(bottomMinH("witness", 56), Math.max(0, ...tot) + 8), kids = [];
   days.forEach((d, i) => {
     if (dayInfo(d).off) kids.push(h("div", { class:"wit-off", style:`left:${i*dw}px;width:${dw}px` }));
     if (canEdit()) kids.push(h("div", { class:"ev-slot", style:`left:${i*dw}px;width:${dw}px`, title: t("addWitness"), onclick: () => openWitness(null, d) }));
     let y = 4;
     (by.get(d) || []).forEach(w => { const eh = hOf(w);
       kids.push(h("button", { class:"wit" + (narrow ? " nar" : ""), style:`left:${i*dw + 1}px;width:${dw - 2}px;top:${y}px;height:${eh}px;--wc:${WIT_COL[w.kind || ""] || WIT_COL[""]}`,
-        title: [w.time, w.place, w.text].filter(Boolean).join(" "), onclick: e => { e.stopPropagation(); openWitness(w.id); } },
-        h("b", { text: w.time || "" }), h("span", { text: narrow ? (w.place || "") : [w.place, w.text].filter(Boolean).join("\n") })));
+        title: [w.time, w.group, w.place, w.text].filter(Boolean).join(" "), onclick: e => { e.stopPropagation(); openWitness(w.id); } },
+        h("b", { text: w.time || "" }), h("span", { text: narrow ? (w.place || w.group || "") : [w.group, w.place, w.text].filter(Boolean).join("\n") })));
       y += eh + 3; });
   });
   return secRow(h("b", { class:"big", text: t("witness") }), "witness", H, kids);
@@ -2455,13 +2512,18 @@ function openEvent(id, day){
 }
 function openWitness(id, day){
   const w0 = id ? S.D.witness.get(id) : null;
-  const rd = [...S.D.areas.values()].filter(a => a.parent).map(a => a.name);
-  if (!canEdit()){ if (w0) modal({ title: t("witness"), icon:"eye", cls:"sm", body: h("p", { text: `${fmtYMD(w0.date)} ${w0.time || ""} ${w0.place || ""} ${w0.text || ""}` }) }); return; }
-  const d = w0 ? { ...w0 } : { date: day, time:"", place:"", text:"", kind:"" };
+  const AR = [...S.D.areas.values()], groups = AR.filter(a => !a.parent).map(a => a.name);
+  const subsOf = g => { const ga = AR.find(a => !a.parent && a.name === g); return (ga ? AR.filter(a => a.parent === ga.id) : AR.filter(a => a.parent)).map(a => a.name); };
+  const usedPlaces = g => list("witness").filter(x => !g || x.group === g).map(x => x.place);
+  if (!canEdit()){ if (w0) modal({ title: t("witness"), icon:"eye", cls:"sm", body: h("p", { text: `${fmtYMD(w0.date)} ${w0.time || ""} ${w0.group || ""} ${w0.place || ""} ${w0.text || ""}` }) }); return; }
+  const d = w0 ? { ...w0 } : { date: day, time:"", group:"", place:"", text:"", kind:"" };
+  const dlp = h("datalist", { id:"dl-wp" }); const fillP = () => { dlp.innerHTML = ""; dlp.append(...[...new Set([...subsOf(d.group), ...usedPlaces(d.group)].filter(Boolean))].map(n => h("option", { value:n }))); }; fillP();
   const close = modal({ title: w0 ? t("editWitness") : t("addWitness"), icon:"eye", cls:"sm", body: h("form", { class:"form", onsubmit: e => { e.preventDefault(); save(); } },
     h("div", { class:"f-row" }, field(t("dateL"), h("input", { type:"date", value: d.date, onchange: e => d.date = e.target.value })), field(t("time"), h("input", { type:"time", value: d.time || "", onchange: e => d.time = e.target.value }))),
-    field(t("place"), h("input", { value: d.place || "", list:"dl-wp", placeholder:"P4 / A2 …", oninput: e => d.place = e.target.value })),
-    h("datalist", { id:"dl-wp" }, [...new Set([...rd, ...list("witness").map(x => x.place)].filter(Boolean))].map(n => h("option", { value:n }))),
+    h("div", { class:"f-row" },
+      field(t("placeGroup"), h("input", { value: d.group || "", list:"dl-wg", placeholder: groups[0] || "", oninput: e => { d.group = e.target.value; fillP(); } })),
+      field(t("place"), h("input", { value: d.place || "", list:"dl-wp", placeholder:"P4 / A2 …", oninput: e => d.place = e.target.value }))),
+    h("datalist", { id:"dl-wg" }, [...new Set([...groups, ...list("witness").map(x => x.group)].filter(Boolean))].map(n => h("option", { value:n }))), dlp,
     field(t("witnessText"), h("input", { value: d.text || "", autofocus:true, list:"dl-wt", oninput: e => d.text = e.target.value })),
     h("datalist", { id:"dl-wt" }, [...new Set(["配筋検査","コンクリート打設確認","型枠検査","足場解体前検査","工場検査","材料検収","無収縮打設確認", ...list("witness").map(x => x.text)].filter(Boolean))].map(n => h("option", { value:n }))),
     field(t("witnessKind"), sel(d.kind || "", [{ value:"", label:t("wk_std") }, { value:"remote", label:t("wk_remote") }, { value:"nexco", label:t("wk_nexco") }], e => d.kind = e.target.value)), h("button", { type:"submit", hidden:true })),
@@ -2469,10 +2531,30 @@ function openWitness(id, day){
       h("div", { class:"tb-space" }), h("button", { class:"btn ghost", onclick: () => close() }, t("cancel")), h("button", { class:"btn primary", onclick: () => save() }, t("save"))] });
   async function save(){
     if (!isValidDate(d.date)) return toast(t("badRange"), true);
-    if (!(d.text || "").trim() && !(d.place || "").trim()) return toast(t("needName"), true);
-    const nid = id || rid(); const out = { ...d, text: (d.text || "").trim(), place: (d.place || "").trim() }; delete out.id;
+    if (!(d.text || "").trim() && !(d.place || "").trim() && !(d.group || "").trim()) return toast(t("needName"), true);
+    const nid = id || rid(); const out = { ...d, text: (d.text || "").trim(), place: (d.place || "").trim(), group: (d.group || "").trim() }; delete out.id;
     S.D.witness.set(nid, { ...out, id: nid }); close(); render();
     try { await saveDoc(COL.witness, nid, out, !id); } catch {}
+  }
+}
+/* one day (or a range of days) of a user-defined bottom row */
+function openRowCell(id, day){
+  const def = bottomRowDefs().find(r => r.id === id); if (!def || !canEdit()) return;
+  const lines = (def.lines && def.lines.length ? def.lines : [""]).slice(0, 8);
+  const cur = rowVal(id, day) || []; const vals = lines.map((_, i) => cur[i] ?? ""); const rg = { start: day, end: day };
+  let endIn;
+  const close = modal({ title: def.name, icon:"list", cls:"sm", body: h("form", { class:"form", onsubmit: e => { e.preventDefault(); save(); } },
+    h("div", { class:"f-row" }, field(t("start"), h("input", { type:"date", value: rg.start, onchange: e => { rg.start = e.target.value; if (rg.end < rg.start){ rg.end = rg.start; endIn.value = rg.end; } } })),
+      field(t("end"), (endIn = h("input", { type:"date", value: rg.end, onchange: e => rg.end = e.target.value })))),
+    ...lines.map((lb, i) => { const inp = h("input", { value: vals[i], list: def.flag && i === 0 ? "dl-rcf" : null, autofocus: i === 0 || null, oninput: e => vals[i] = e.target.value });
+      return field(lb || def.name, def.flag && i === 0 ? h("div", { class:"seg-in" }, inp, ["有","無"].map(v => h("button", { type:"button", class:"btn ghost sm", onclick: () => { vals[0] = v; inp.value = v; } }, v))) : inp); }),
+    def.flag ? h("datalist", { id:"dl-rcf" }, ["有","無"].map(v => h("option", { value:v }))) : null, h("button", { type:"submit", hidden:true })),
+    foot: [h("button", { class:"btn ghost danger-t", onclick: () => { vals.fill(""); save(); } }, icon("trash"), t("clear")), h("div", { class:"tb-space" }), h("button", { class:"btn ghost", onclick: () => close() }, t("cancel")), h("button", { class:"btn primary", onclick: () => save() }, t("save"))] });
+  function save(){
+    if (!isValidDate(rg.start) || (rg.end && rg.end < rg.start)) return toast(t("badRange"), true);
+    const v = { ...(S.D.rv.get(id)?.v || {}) }; const empty = vals.every(x => !String(x).trim());
+    for (let d = rg.start, n = 0; d <= (rg.end || rg.start) && n < 400; d = addDays(d, 1), n++){ if (empty) delete v[d]; else v[d] = vals.map(x => String(x).trim()); }
+    close(); saveRowVals(id, v);
   }
 }
 const HAZ = ["墜落・転落災害","墜落・転落災害の防止","公衆災害","公衆災害の防止","重機災害","建設機械災害","はさまれ・巻き込まれ災害","倒壊・崩壊災害"];
@@ -2885,12 +2967,57 @@ function setDisplay(){
     card(t("sectionsTitle"), "list", h("p", { class:"muted small", text: t(canEdit() ? "sectionsLead" : "sectionsLeadRO") }),
       h("div", { class:"sec-grid" },
         h("div", { class:"sec-h" }, h("span"), h("b", { text: t("monthly") }), h("b", { text: t("weekly") })),
-        SEC_KEYS.map(k => h("div", { class:"sec-r" }, h("span", { text: t("sec_" + k) }),
+        SEC_KEYS.filter(k => !BOTTOM_BUILTIN.includes(k)).map(k => h("div", { class:"sec-r" }, h("span", { text: t("sec_" + k) }),
           ["month","week"].map(v => { const cur = sections(v);
             return h("label", { class:"switch" + (canEdit() ? "" : " dis") }, h("input", { type:"checkbox", role:"switch", checked: cur[k], disabled: !canEdit() || null,
               onchange: e => { const raw = S.D.project?.sections || {}; const base = raw.month || raw.week ? raw : { month: raw };
                 saveCfg("project", { sections: { month: sections("month"), week: sections("week"), ...base, [v]: { ...cur, [k]: e.target.checked } } }); } }), h("i")); }))))),
+    bottomCard(),
   ];
+}
+/* 下部の欄: order, visibility per view, minimum heights and user-defined rows */
+function setSecView(v, key, on){
+  const raw = S.D.project?.sections || {}; const base = raw.month || raw.week ? raw : { month: raw };
+  return saveCfg("project", { sections: { month: sections("month"), week: sections("week"), ...base, [v]: { ...sections(v), [key]: on } } });
+}
+function bottomCard(){
+  const keys = bottomOrder(), ed = canEdit();
+  const NAMES = { near:"near", events:"events", witness:"witness", duty:"duty" };
+  const move = (i, dlt) => { const o = [...keys], j = i + dlt; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; saveBottom({ order: o }).then(drawSettings); };
+  const rows = keys.map((k, i) => { const def = bottomDef(k), name = def ? def.name : t(NAMES[k]);
+    return h("div", { class:"bt-row" },
+      h("div", { class:"upd" }, h("button", { class:"icon-btn sm", disabled: !ed || i === 0 || null, "aria-label": t("moveUp"), onclick: () => move(i, -1) }, icon("up")),
+        h("button", { class:"icon-btn sm", disabled: !ed || i === keys.length - 1 || null, "aria-label": t("moveDown"), onclick: () => move(i, 1) }, icon("down"))),
+      h("div", { class:"nm" }, h("b", { text: name }), h("small", { text: def ? (def.lines || []).filter(Boolean).join(" / ") || t("rowSingle") : t("builtinRow") })),
+      ["month","week"].map(v => h("label", { class:"switch" + (ed ? "" : " dis") }, h("input", { type:"checkbox", role:"switch", checked: !!sections(v)[k], disabled: !ed || null, onchange: e => setSecView(v, k, e.target.checked) }), h("i"))),
+      h("div", { class:"acts" },
+        (k === "events" || k === "witness") ? h("input", { type:"number", min:"30", step:"10", title: t("minH"), value: bottomMinH(k, k === "events" ? 64 : 56), disabled: !ed || null, onchange: e => saveBottom({ h: { ...(S.D.bottom?.h || {}), [k]: Number(e.target.value) || undefined } }) }) : null,
+        def && ed ? h("button", { class:"icon-btn sm", "aria-label": t("edit"), onclick: () => openRowDef(def) }, icon("edit")) : null,
+        def && ed ? h("button", { class:"icon-btn sm danger-t", "aria-label": t("delete"), onclick: async () => { if (!confirm(t("rowDelAsk", { n: def.name }))) return; await saveBottom({ rows: bottomRowDefs().filter(r => r.id !== def.id), order: keys.filter(x => x !== k) }); try { await delDoc(COL.config, "rv_" + def.id); } catch {} S.D.rv.delete(def.id); drawSettings(); } }, icon("trash")) : null));
+  });
+  return card(t("bottomTitle"), "layers", h("p", { class:"muted small", text: t("bottomLead") }),
+    h("div", { class:"sec-grid" }, h("div", { class:"bt-row hd" }, h("span"), h("span"), h("b", { text: t("monthly") }), h("b", { text: t("weekly") }), h("span")), rows),
+    ed ? h("div", { class:"set-row" }, h("button", { class:"btn primary sm", onclick: () => openRowDef(null) }, icon("plus"), t("addRow"))) : null);
+}
+function openRowDef(def){
+  const d = def ? { ...def, lines: [...(def.lines || [])] } : { id: rid(), name:"", lines:[""], flag:false };
+  let ta;
+  const close = modal({ title: def ? t("editRow") : t("addRow"), icon:"layers", cls:"sm", body: h("form", { class:"form", onsubmit: e => { e.preventDefault(); save(); } },
+    field(t("rowName"), h("input", { value: d.name, autofocus:true, placeholder: t("rowNamePh"), oninput: e => d.name = e.target.value })),
+    field(t("rowLines"), (ta = h("textarea", { rows:"4", placeholder: t("rowLinesPh") }, d.lines.join("\n")))),
+    h("label", { class:"chk" }, h("input", { type:"checkbox", checked: !!d.flag, onchange: e => d.flag = e.target.checked }), h("span", { text: t("rowFlag") })), h("button", { type:"submit", hidden:true })),
+    foot: [h("div", { class:"tb-space" }), h("button", { class:"btn ghost", onclick: () => close() }, t("cancel")), h("button", { class:"btn primary", onclick: () => save() }, t("save"))] });
+  async function save(){
+    if (!d.name.trim()) return toast(t("needName"), true);
+    const lines = (ta.value.split("\n").map(x => x.trim())).slice(0, 8); while (lines.length > 1 && !lines[lines.length - 1]) lines.pop();
+    const nd = { id: d.id, name: d.name.trim(), lines: lines.length ? lines : [""], flag: !!d.flag };
+    const rows = bottomRowDefs(); const exists = rows.some(r => r.id === nd.id);
+    close();
+    await saveBottom({ rows: exists ? rows.map(r => r.id === nd.id ? nd : r) : [...rows, nd], order: exists ? bottomOrder() : [...bottomOrder(), bottomKey(nd.id)] });
+    if (!exists){ const raw = S.D.project?.sections || {}; const base = raw.month || raw.week ? raw : { month: raw }; const k = bottomKey(nd.id);
+      await saveCfg("project", { sections: { ...base, month: { ...sections("month"), [k]: true }, week: { ...sections("week"), [k]: true } } }); }
+    drawSettings();
+  }
 }
 function setData(){
   const counts = { areas:S.D.areas.size, vendors:S.D.vendors.size, trades:S.D.trades.size, tasks:S.D.tasks.size, events:S.D.events.size, duty:S.D.duty.size };
@@ -2924,7 +3051,7 @@ function openExport(){
   const o = { fmt:"pdf", view:S.view, month:S.month, weekStart:S.weekStart, weekSpan:S.weekSpan, paper:"a3", filter: fltActive() > 0, sec: { ...sections() }, notes:true, stickies: S.showNotes && S.D.notes.size > 0, list: false };
   const checks = h("div", { class:"checks col" });
   const drawChecks = () => { checks.innerHTML = "";
-    checks.append(...[["goals","sec_goals"],["near","sec_near"],["events","sec_events"],["witness","sec_witness"],["duty","sec_duty"]].filter(([k]) => k !== "goals" || o.view === "month").map(([k, lab]) => h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.sec[k], onchange: e => o.sec[k] = e.target.checked }), h("span", { text: t(lab) }))),
+    checks.append(...[["goals","sec_goals"], ...bottomOrder().map(k => [k, k])].filter(([k]) => k !== "goals" || o.view === "month").map(([k, lab]) => h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.sec[k], onchange: e => o.sec[k] = e.target.checked }), h("span", { text: bottomDef(lab)?.name || t(lab.startsWith("sec_") ? lab : "sec_" + lab) }))),
       h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.list, onchange: e => o.list = e.target.checked }), h("span", { text: t(o.fmt === "pdf" ? "incListPdf" : "incList") })),
       h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.stickies, disabled: !S.D.notes.size || null, onchange: e => o.stickies = e.target.checked }), h("span", { text: t("incNotes") + (S.D.notes.size ? ` (${S.D.notes.size})` : "") })),
       h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.filter, onchange: e => o.filter = e.target.checked }), h("span", { text: t("applyFilter") + (fltActive() ? ` (${fltActive()})` : "") }))); };
@@ -3086,12 +3213,13 @@ async function exportXlsx(o){
 
   /* sections */
   const secLabel = (r0, r1, text, f) => { ws.mergeCells(r0, 1, r1, 2); const c = cell(r0, 1); c.value = text; font(c, { size:9, ...f }); c.alignment = { horizontal:"center", vertical:"middle", wrapText:true }; for (let c2 = 1; c2 <= CR; c2++) addB(cell(r0, c2), "top", med); };
-  if (o.sec.near){
+  for (const bk of bottomOrder().filter(k => o.sec[k])){
+  if (bk === "near"){
     secLabel(r, r, t("near"), { color:{ argb:"FFD7262B" }, bold:true }); ws.getRow(r).height = 14;
     days.forEach((d, i) => { const c = cell(r, C0 + i); if (nearOn(d)){ c.value = t("nearYes"); font(c, { size:8, bold:true, color:{ argb:"FFD7262B" } }); c.alignment = { horizontal:"center" }; } if (dayInfo(d).off) c.fill = { type:"pattern", pattern:"solid", fgColor:{ argb:OFF } }; addB(c, "left", hair); });
     r++;
   }
-  if (o.sec.events){
+  else if (bk === "events"){
     secLabel(r, r, t("events"), { size:14, bold:true }); ws.getRow(r).height = o.view === "week" ? 40 : 66;
     days.forEach((d, i) => { const c = cell(r, C0 + i); const di = dayInfo(d); if (di.off) c.fill = { type:"pattern", pattern:"solid", fgColor:{ argb:OFF } }; addB(c, "left", hair);
       if (di.name){ c.value = o.view === "week" ? di.name : vertText(di.name); font(c, { size:7, color:{ argb:"FF808080" } }); c.alignment = { horizontal:"center", vertical:"top", wrapText:true }; } });
@@ -3102,7 +3230,7 @@ async function exportXlsx(o){
     }
     r++;
   }
-  if (o.sec.witness){
+  else if (bk === "witness"){
     const by = new Map(); for (const w of witnessIn(d0, d1)){ if (!by.has(w.date)) by.set(w.date, []); by.get(w.date).push(w); }
     const most = Math.max(1, ...[...by.values()].map(a => a.length)); secLabel(r, r, t("witness"), { size:12, bold:true }); ws.getRow(r).height = Math.max(40, most * (o.view === "week" ? 34 : 46));
     days.forEach((d, i) => { const c = cell(r, C0 + i); if (dayInfo(d).off) c.fill = { type:"pattern", pattern:"solid", fgColor:{ argb:OFF } }; addB(c, "left", hair);
@@ -3111,7 +3239,7 @@ async function exportXlsx(o){
       c.alignment = { horizontal:"left", vertical:"top", wrapText:true }; });
     r++;
   }
-  if (o.sec.duty){
+  else if (bk === "duty"){
     const R0 = r, RH = 8;
     for (let k = 0; k < RH; k++) ws.getRow(r + k).height = 13;
     ws.mergeCells(R0, 1, R0 + 1, 1); const dl = cell(R0, 1); dl.value = t("duty"); font(dl, { size:9 }); dl.alignment = { horizontal:"center", vertical:"middle", wrapText:true };
@@ -3133,6 +3261,19 @@ async function exportXlsx(o){
     }
     for (let k = 0; k < RH; k++) addB(cell(R0 + k, 2), "bottom", thin);
     r += RH;
+  }
+  else { const def = bottomDef(bk); if (def){
+    const lines = (def.lines && def.lines.length ? def.lines : [""]).slice(0, 8), R0 = r;
+    lines.forEach((lb, li) => { ws.getRow(r + li).height = 16;
+      if (lb){ const cb = cell(r + li, 2); cb.value = lb; font(cb, { size:7 }); cb.alignment = { horizontal:"center", vertical:"middle", wrapText:true }; }
+      for (let c2 = 1; c2 <= CR; c2++) addB(cell(r + li, c2), "bottom", li === lines.length - 1 ? thin : hair); });
+    if (lines.length > 1 || lines[0]){ if (lines.length > 1) ws.mergeCells(R0, 1, R0 + lines.length - 1, 1); const nc = cell(R0, 1); nc.value = def.name; font(nc, { size:8, bold:true }); nc.alignment = { horizontal:"center", vertical:"middle", wrapText:true }; }
+    else { ws.mergeCells(R0, 1, R0, 2); const nc = cell(R0, 1); nc.value = def.name; font(nc, { size:9, bold:true }); nc.alignment = { horizontal:"center", vertical:"middle", wrapText:true }; }
+    days.forEach((d, i) => { const v = rowVal(def.id, d); if (dayInfo(d).off) lines.forEach((_, li) => { cell(R0 + li, C0 + i).fill = { type:"pattern", pattern:"solid", fgColor:{ argb:OFF } }; });
+      if (!v) return; lines.forEach((_, li) => { const sv = String(v[li] ?? ""); if (!sv) return; const flag = def.flag && li === 0, c = cell(R0 + li, C0 + i);
+        c.value = sv; font(c, { size:8, bold: flag && sv === "有", color: { argb: flag && sv === "有" ? "FFD7262B" : flag && sv === "無" ? "FF808080" : "FF000000" } }); c.alignment = { horizontal:"center", vertical:"middle", wrapText:true }; }); });
+    r += lines.length;
+  } }
   }
   const last = r - 1;
   for (let rr = 1; rr <= last; rr++){ addB(cell(rr, 1), "left", med); addB(cell(rr, CR), "right", med); addB(cell(rr, C0), "left", thin); addB(cell(rr, CR), "left", thin); if (rr >= 3) addB(cell(rr, 2), "left", thin); }
@@ -3291,12 +3432,32 @@ function sheetLayout(o, paper){
   const dw = (XR - XD) / n;
   const rows = buildLayout(days, { filter: o.filter, hideMode: true, dw, fs: 2.5 });
   const TOP = M, titleH = 11, goalsH = (o.sec.goals && o.view === "month") ? 6 : 0, headH = 13;
-  const nearH = o.sec.near ? 5 : 0, evH = o.sec.events ? (o.view === "week" ? 12 : 17) : 0, dutyRH = 3.9, dutyH = o.sec.duty ? dutyRH * 8 : 0;
+  const nearH = o.sec.near ? 5 : 0, dutyRH = 3.9, dutyH = o.sec.duty ? dutyRH * 8 : 0;
   const bodyTop = TOP + titleH + goalsH + headH;
   const wc = document.createElement("canvas").getContext("2d"), WFS = o.view === "week" ? 2.2 : 1.9, WLH = WFS * 1.18;
   const witBy = new Map(); if (o.sec.witness) for (const w of witnessIn(d0, d1)){ const L = wrapText(wc, [w.time, w.place, w.text].filter(Boolean).join(" "), dw - 1.4, WFS); if (!witBy.has(w.date)) witBy.set(w.date, []); witBy.get(w.date).push({ w, L }); }
   const witH = o.sec.witness ? Math.max(9, 2 + Math.max(0, ...[...witBy.values()].map(a => a.reduce((s, x) => s + x.L.length * WLH + .9, 0)))) : 0;
-  const bottomH = nearH + evH + witH + dutyH;
+  const BK = bottomOrder().filter(k => o.sec[k]);
+  /* events: stacked lanes, wrapped text */
+  let evH = 0, evLay = null;
+  if (o.sec.events){
+    const FSe = 2.3, LHe = 2.9, laneEnd = [], laneH = [], items = [];
+    let holH = 0; if (o.view === "week" && days.some(d => { const di = dayInfo(d); return di.name && di.kind !== "sat" && di.kind !== "sun"; })) holH = 4.8;
+    for (const ev of eventsIn(d0, d1)){
+      const s = ev.start < d0 ? d0 : ev.start, e = (ev.end || ev.start) > d1 ? d1 : (ev.end || ev.start);
+      const x = XD + idx.get(s) * dw, w = (idx.get(e) - idx.get(s) + 1) * dw, vertical = w < 12 && o.view === "month";
+      const lines = vertical ? [] : wrapText(wc, ev.name, w - 1.8, FSe), eh = vertical ? 0 : lines.length * LHe + 1.8;
+      let l = 0; while (laneEnd[l] != null && laneEnd[l] >= s) l++; laneEnd[l] = e;
+      laneH[l] = Math.max(laneH[l] || 0, eh); items.push({ ev, x, w, l, vertical, lines });
+    }
+    const top = []; let acc = holH + .8; laneH.forEach((v, l) => { top[l] = acc; acc += v + .8; });
+    evH = Math.max(o.view === "week" ? 12 : 17, acc + 1.2); evLay = { items, top, laneH, FSe, LHe };
+  }
+  /* user-defined rows */
+  const crows = BK.filter(k => bottomDef(k)).map(k => { const def = bottomDef(k), lines = (def.lines && def.lines.length ? def.lines : [""]).slice(0, 8);
+    const lh = lines.map((_, li) => { let m = 1; for (const d of days){ const s = String(rowVal(def.id, d)?.[li] ?? ""); if (s) m = Math.max(m, wrapText(wc, s, dw - 1, 2.3).length); } return Math.max(3.8, m * 2.8 + 1.2); });
+    return { key:k, def, lines, lh, H: lh.reduce((a, b) => a + b, 0) }; });
+  const bottomH = nearH + evH + witH + dutyH + crows.reduce((s, r) => s + r.H, 0);
   const marks = marksIn(days, rows.map(r => r.area.id));
   const markH = pdfMarkLegend(document.createElement("canvas").getContext("2d"), marks, X0, XE, GW + AW);
   const totalLanes = rows.reduce((s, r) => s + r.lanes, 0) || 1;
@@ -3305,7 +3466,7 @@ function sheetLayout(o, paper){
   const need = bodyTop + markH + totalLanes * MINLANE + rows.length * 1.2 + bottomH + M;
   const avail = paper.h - M - bodyTop - markH - bottomH - rows.length * 1.2;
   const laneH = clamp(avail / totalLanes, MINLANE, o.view === "week" ? 10 : 8.4);
-  return { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, witH, witBy, WFS, WLH, dutyRH, dutyH, bottomH, marks, markH, laneH, need };
+  return { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, evLay, witH, witBy, WFS, WLH, BK, crows, dutyRH, dutyH, bottomH, marks, markH, laneH, need };
 }
 function drawSheet(o, paper, logo){
   let s = 1, L = sheetLayout(o, paper), page = paper;
@@ -3316,7 +3477,7 @@ function drawSheet(o, paper, logo){
   }
   // keep the bitmap within what browsers can allocate (about 16 megapixels)
   page = { ...page, k: Math.min(paper.k, Math.sqrt(15.5e6 / (page.w * page.h))) };
-  const { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, witH, witBy, WFS, WLH, dutyRH, dutyH, bottomH, marks, markH, laneH } = L;
+  const { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, evLay, witH, witBy, WFS, WLH, BK, crows, dutyRH, dutyH, bottomH, marks, markH, laneH } = L;
   paper = page;
   const pr = S.D.project || {};
     const { cv, c } = mkCanvas(paper);
@@ -3400,32 +3561,31 @@ function drawSheet(o, paper, logo){
     y = Math.max(y, isLast ? y : fillTo);
     if (isLast){
       y = paper.h - M - bottomH;
-      if (o.sec.near){
+      for (const bk of BK){
+      if (bk === "near"){
         pLine(c, X0, y, XE, y, .35, "#000");
         pText(c, t("near"), X0 + (GW + AW) / 2, y + 3.6, 2.6, { align:"center", color:"#d7262b", bold:true });
         days.forEach((d, i) => { if (nearOn(d)) pText(c, t("nearYes"), XD + i * dw + dw / 2, y + 3.6, 2.4, { align:"center", color:"#d7262b", bold:true }); });
         y += nearH;
       }
-      if (o.sec.events){
+      else if (bk === "events"){
         pLine(c, X0, y, XE, y, .35, "#000");
         pText(c, t("events"), X0 + (GW + AW) / 2, y + evH / 2 + 1.8, 4.2, { align:"center", bold:true });
-        days.forEach((d, i) => { const di = dayInfo(d); if (di.name && di.kind !== "sat" && di.kind !== "sun"){ const fs = Math.min(2.1, dw * .55); if (o.view === "week") pText(c, di.name, XD + i * dw + dw / 2, y + 3, 2.2, { align:"center", color:"#777", max: dw - .5 }); else pVert(c, di.name.slice(0, Math.floor((evH - 1) / (fs * 1.08))), XD + i * dw + dw / 2, y + .3, fs, { color:"#777" }); } });
-        for (const ev of eventsIn(d0, d1)){
-          const s = ev.start < d0 ? d0 : ev.start, e = (ev.end || ev.start) > d1 ? d1 : (ev.end || ev.start);
-          const x = XD + idx.get(s) * dw, w = (idx.get(e) - idx.get(s) + 1) * dw;
-          if (w < 12 && o.view === "month"){ const fs = Math.min(2.2, (evH - 1.5) / Math.max(1, ev.name.length) / 1.08); pRect(c, x + .3, y + .3, w - .6, evH - .6, "#fff"); pVert(c, ev.name, x + w / 2, y + .5, fs, { color: ev.color || "#000", bold:true }); }
-          else { pRect(c, x + .4, y + 1, w - .8, 4.4, rgba(ev.color || "#1c2430", .1), ev.color || "#1c2430", .2); pText(c, ev.name, x + w / 2, y + 4.2, 2.5, { align:"center", bold:true, color: ev.color || "#000", max: w - 1 }); }
+        days.forEach((d, i) => { const di = dayInfo(d); if (di.name && di.kind !== "sat" && di.kind !== "sun"){ const fs = Math.min(2.1, dw * .55); if (o.view === "week") pText(c, (di.kind === "work" ? t("holTypeWork") + "：" : "") + di.name, XD + i * dw + dw / 2, y + 3.3, 2.3, { align:"center", color: di.kind === "work" ? "#0a7f8c" : "#777", bold: di.kind === "work", max: dw - .5 }); else pVert(c, di.name.slice(0, Math.floor((evH - 1) / (fs * 1.08))), XD + i * dw + dw / 2, y + .3, fs, { color:"#777" }); } });
+        for (const it of evLay.items){ const { ev, x, w, l, vertical, lines } = it, yy = y + evLay.top[l], col = ev.color || "#1c2430";
+          if (vertical){ const fs = Math.min(2.2, (evH - 1.5) / Math.max(1, ev.name.length) / 1.08); pRect(c, x + .3, y + .3, w - .6, evH - .6, "#fff"); pVert(c, ev.name, x + w / 2, y + .5, fs, { color: col, bold:true }); }
+          else { pRect(c, x + .4, yy, w - .8, evLay.laneH[l], rgba(col, .1), col, .2); lines.forEach((ln, k) => pText(c, ln, x + w / 2, yy + 2.3 + k * evLay.LHe, evLay.FSe, { align:"center", bold:true, color: col })); }
         }
         y += evH;
       }
-      if (o.sec.witness){
+      else if (bk === "witness"){
         pLine(c, X0, y, XE, y, .35, "#000");
         const wl = wrapText(c, t("witness"), GW + AW - 2, 3.4); wl.forEach((ln, k) => pText(c, ln, X0 + (GW + AW) / 2, y + witH / 2 + 1.2 + (k - (wl.length - 1) / 2) * 4, 3.4, { align:"center", bold:true }));
         days.forEach((d, i) => { if (dayInfo(d).off) pRect(c, XD + i * dw, y, dw, witH, "#ececec"); });
         witBy.forEach((arr, d) => { let yy = y + 1.2; const x = XD + idx.get(d) * dw + .7; for (const { w, L } of arr){ L.forEach((ln, k) => { pText(c, ln, x, yy + WFS * .9 + k * WLH, WFS, { color: WIT_COL[w.kind || ""] || "#000", bold: k === 0 }); }); yy += L.length * WLH + .9; } });
         y += witH;
       }
-      if (o.sec.duty){
+      else if (bk === "duty"){
         pLine(c, X0, y, XE, y, .35, "#000");
         const labs = [[0, 2, t("duty")], [2, 3, t("hazards")], [5, 3, t("measures")]];
         labs.forEach(([k, cnt, s]) => { pLine(c, X0, y + k * dutyRH, XD, y + k * dutyRH, .2, "#000"); });
@@ -3444,6 +3604,18 @@ function drawSheet(o, paper, logo){
           pLine(c, x, y, x, y + dutyH, .2, "#000"); pLine(c, x + w, y, x + w, y + dutyH, .2, "#000");
         }
         y += dutyH;
+      }
+      else { const cr = crows.find(r => r.key === bk); if (cr){
+        pLine(c, X0, y, XE, y, .35, "#000");
+        const multi = cr.lines.some((x, i) => i > 0 || x);
+        if (multi){ let fs = 2.4, nl = wrapText(c, cr.def.name, GW - 1.2, fs); while (nl.length * fs * 1.2 > cr.H - .6 && fs > 1.3){ fs -= .1; nl = wrapText(c, cr.def.name, GW - 1.2, fs); } nl.forEach((ln, k) => pText(c, ln, X0 + GW / 2, y + cr.H / 2 + fs * .35 + (k - (nl.length - 1) / 2) * fs * 1.2, fs, { align:"center", bold:true }));
+          cr.lines.forEach((lb, li) => { const ty = y + cr.lh.slice(0, li).reduce((a, b) => a + b, 0); if (li) pLine(c, XA, ty, XE, ty, .12, "#000"); pText(c, lb, XA + AW / 2, ty + cr.lh[li] / 2 + .9, 2.1, { align:"center", max: AW - 1 }); }); }
+        else { const nl = wrapText(c, cr.def.name, GW + AW - 2, 2.6); nl.forEach((ln, k) => pText(c, ln, X0 + (GW + AW) / 2, y + cr.H / 2 + 1 + (k - (nl.length - 1) / 2) * 3, 2.6, { align:"center", bold:true })); }
+        days.forEach((d, i) => { if (dayInfo(d).off) pRect(c, XD + i * dw, y, dw, cr.H, "#ececec"); });
+        days.forEach((d, i) => { const v = rowVal(cr.def.id, d); if (!v) return; let ty = y;
+          cr.lines.forEach((_, li) => { const sv = String(v[li] ?? ""); if (sv){ const flag = cr.def.flag && li === 0, lns = wrapText(c, sv, dw - 1, 2.3); lns.forEach((ln, k) => pText(c, ln, XD + i * dw + dw / 2, ty + (cr.lh[li] - lns.length * 2.8) / 2 + 2.1 + k * 2.8, 2.3, { align:"center", bold: flag && sv === "有", color: flag && sv === "有" ? "#d7262b" : flag && sv === "無" ? "#777" : "#000" })); } ty += cr.lh[li]; }); });
+        y += cr.H;
+      } }
       }
     }
     // frame
@@ -3577,7 +3749,8 @@ async function boot(){
     mirrorCol(COL.config, rows);
     const m = new Map(rows.map(r => [r.id, r.data]));
     const prevSec = S.D.security?.hash;
-    for (const n of ["project","team","security","holidays","near"]) S.D[n] = m.get(n) || null;
+    for (const n of ["project","team","security","holidays","near","bottom"]) S.D[n] = m.get(n) || null;
+    S.D.rv = new Map([...m].filter(([k]) => k.startsWith("rv_")).map(([k, v]) => [k.slice(3), v]));
     resetDayCache();
     if (S.loaded && !S.settingUp && prevSec !== S.D.security?.hash) restoreAuth();
     if (S.loaded && !S.settingUp && S.auth && !memberById(S.auth.mid)) restoreAuth();
