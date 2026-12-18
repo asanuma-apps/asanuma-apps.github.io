@@ -16,11 +16,12 @@
      ktduty/{id}        {start, end, person, vendor, hazards:[3], measures:[3]}
      ktmonths/{YYYY-MM} {goals:[3], wire, note}                 (月間目標・点検色)
      ktnotes/{id}       {date, fx, area, ly, text, color}       (批注: sticky note pinned to a day + row)
+     ktwit/{id}         {date, time:"HH:MM", place, text, kind:""|"remote"|"nexco"}   (立会一覧: one entry per attendance)
      ktmarks/{id}       {color, text, cells:{"area|day":true}}   (セルの色分け: one doc per meaning)   */
 const VERSION = "1.0.0";
 const I18N = window.KT_I18N;
 const LOCALE = { ja:"ja-JP", zh:"zh-CN", en:"en-US" };
-const COL = { areas:"ktareas", vendors:"ktvendors", trades:"kttrades", tasks:"kttasks", events:"ktevents", duty:"ktduty", months:"ktmonths", config:"ktconfig", notes:"ktnotes", marks:"ktmarks" };
+const COL = { areas:"ktareas", vendors:"ktvendors", trades:"kttrades", tasks:"kttasks", events:"ktevents", duty:"ktduty", months:"ktmonths", config:"ktconfig", notes:"ktnotes", marks:"ktmarks", witness:"ktwit" };
 const PALETTE = ["#0aa3e0","#7b3fa0","#2fae4e","#f5b800","#c58ce8","#e8590c","#d7262b","#1f4e9c","#00a8b0","#8d6e63","#ec4899","#1f2328"];
 const STYLES = ["line","dashed","dotted","double"];          // 作業の線種（色は業者で決まる）
 const STYLES_ALL = ["line","dashed","dotted","double","bar","outline","hatch"];
@@ -170,7 +171,7 @@ const S = {
   flt: (() => { try { const f = JSON.parse(ls.get("kt-flt", "{}")); return { vendors:new Set(f.vendors||[]), trades:new Set(f.trades||[]), areas:new Set(f.areas||[]), q:f.q||"", mode:f.mode||"dim" }; } catch { return { vendors:new Set(), trades:new Set(), areas:new Set(), q:"", mode:"dim" }; } })(),
   showFilter: false,
   auth: null,
-  D: { areas:new Map(), vendors:new Map(), trades:new Map(), tasks:new Map(), events:new Map(), duty:new Map(), months:new Map(), notes:new Map(), marks:new Map(),
+  D: { areas:new Map(), vendors:new Map(), trades:new Map(), tasks:new Map(), events:new Map(), duty:new Map(), months:new Map(), notes:new Map(), marks:new Map(), witness:new Map(),
        project:null, team:null, security:null, holidays:null, near:null },
   got: {}, loaded: false,
   sync: "connecting", pending: 0,
@@ -699,7 +700,7 @@ function bkParse(text){
 function bkCounts(docs){
   const n = {};
   for (const p of Object.keys(docs)){ const k = KEY_OF[p.split("/")[0]]; if (k) n[k] = (n[k] || 0) + 1; }
-  return ["tasks","areas","vendors","trades","events","duty","notes","marks"].filter(k => n[k]).map(k => `${t("cnt_" + k)} ${n[k]}`).join(" · ");
+  return ["tasks","areas","vendors","trades","events","duty","notes","marks","witness"].filter(k => n[k]).map(k => `${t("cnt_" + k)} ${n[k]}`).join(" · ");
 }
 async function bkRestore(b, label){
   if (!isAdmin()){ toast(t("readOnlyMsg"), true); return; }
@@ -866,10 +867,10 @@ const areaLabel = id => { const a = S.D.areas.get(id); if (!a) return t("noArea"
 const vName = id => S.D.vendors.get(id)?.name || "";
 const trName = id => S.D.trades.get(id)?.name || "";
 /* sections shown per view (shared project setting). Old flat format {near,events,...} applies to the monthly view. */
-const SEC_KEYS = ["goals","legend","near","events","duty","remarks","list"];
+const SEC_KEYS = ["goals","legend","near","events","witness","duty","remarks","list"];
 const SEC_DEF = {
-  month: { goals:true, legend:true, near:true, events:true, duty:true, remarks:true, list:false },
-  week:  { goals:false, legend:true, near:true, events:true, duty:false, remarks:true, list:true },
+  month: { goals:true, legend:true, near:true, events:true, witness:false, duty:true, remarks:true, list:false },
+  week:  { goals:false, legend:true, near:true, events:true, witness:true, duty:false, remarks:true, list:true },
 };
 function sections(view = S.view){
   const raw = S.D.project?.sections || {};
@@ -955,6 +956,7 @@ function buildLayout(days, opts = {}){
   return rows;
 }
 function eventsIn(d0, d1){ return list("events").filter(e => e.start && (e.end || e.start) >= d0 && e.start <= d1).sort((a, b) => a.start < b.start ? -1 : 1); }
+function witnessIn(d0, d1){ return list("witness").filter(e => e.date && e.date >= d0 && e.date <= d1).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : String(a.time || "") < String(b.time || "") ? -1 : 1); }
 function dutyIn(d0, d1){ return list("duty").filter(e => e.start && (e.end || e.start) >= d0 && e.start <= d1).sort((a, b) => a.start < b.start ? -1 : 1); }
 const nearOn = d => !!S.D.near?.days?.[d];
 
@@ -1123,6 +1125,7 @@ function renderChart(host, opts = {}){
   }
   if (sec.near) body.append(nearRow(days, dw));
   if (sec.events) body.append(eventsRow(days, dw, idx));
+  if (sec.witness) body.append(witnessRow(days, dw, idx));
   if (sec.duty) body.append(dutyBlock(days, dw, idx));
   if (!opts.vendor) renderNotes(body, { dw, laneH, days, idx, tlW });
 
@@ -1540,6 +1543,26 @@ function eventsRow(days, dw, idx){
       onclick: () => openEvent(ev.id) }, h("span", { text: ev.name })));
   }
   return secRow(h("b", { class:"big", text: t("events") }), "events", S.view === "week" ? 80 : 96, kids);
+}
+const WIT_COL = { "": "#14181f", remote: "#1f6fd1", nexco: "#d7262b" };
+function witnessRow(days, dw, idx){
+  const d0 = days[0], d1 = days[days.length - 1], narrow = dw < 58;
+  const by = new Map(); for (const w of witnessIn(d0, d1)){ if (!by.has(w.date)) by.set(w.date, []); by.get(w.date).push(w); }
+  const cpl = Math.max(3, Math.floor((dw - 12) / 11));                       // characters per line at 11px
+  const hOf = w => narrow ? 32 : 17 + 14 * ((w.place ? 1 : 0) + Math.max(w.text ? 1 : 0, Math.ceil(String(w.text || "").length / cpl))) + 4;
+  const tot = [...by.values()].map(a => a.reduce((s, w) => s + hOf(w) + 3, 0));
+  const H = Math.max(56, Math.max(0, ...tot) + 8), kids = [];
+  days.forEach((d, i) => {
+    if (dayInfo(d).off) kids.push(h("div", { class:"wit-off", style:`left:${i*dw}px;width:${dw}px` }));
+    if (canEdit()) kids.push(h("div", { class:"ev-slot", style:`left:${i*dw}px;width:${dw}px`, title: t("addWitness"), onclick: () => openWitness(null, d) }));
+    let y = 4;
+    (by.get(d) || []).forEach(w => { const eh = hOf(w);
+      kids.push(h("button", { class:"wit" + (narrow ? " nar" : ""), style:`left:${i*dw + 1}px;width:${dw - 2}px;top:${y}px;height:${eh}px;--wc:${WIT_COL[w.kind || ""] || WIT_COL[""]}`,
+        title: [w.time, w.place, w.text].filter(Boolean).join(" "), onclick: e => { e.stopPropagation(); openWitness(w.id); } },
+        h("b", { text: w.time || "" }), h("span", { text: narrow ? (w.place || "") : [w.place, w.text].filter(Boolean).join("\n") })));
+      y += eh + 3; });
+  });
+  return secRow(h("b", { class:"big", text: t("witness") }), "witness", H, kids);
 }
 function dutyBlock(days, dw, idx){
   const d0 = days[0], d1 = days[days.length - 1];
@@ -2186,6 +2209,7 @@ function newMenu(){
     { icon:"sticky", label: t("addNote"), sub: t("newNoteSub"), on: startPlaceNote },
     { icon:"palette", label: t("cellColor"), sub: t("cellColorSub"), on: openMarks },
     sec.events ? { icon:"calendar", label: t("addEvent"), on: () => openEvent(null, day) } : null,
+    sec.witness ? { icon:"eye", label: t("addWitness"), on: () => openWitness(null, day) } : null,
     sec.duty ? { icon:"shield", label: t("addDuty"), on: () => openDuty(null, day) } : null,
     S.view === "month" ? { icon:"flag", label: t("monthGoals"), on: openMonth } : null,
     { sep:true },
@@ -2427,6 +2451,28 @@ function openEvent(id, day){
     const nid = id || rid(); const out = { ...d, name: d.name.trim(), end: d.end || d.start }; delete out.id;
     S.D.events.set(nid, { ...out, id: nid }); close(); render();
     try { await saveDoc(COL.events, nid, out, !id); } catch {}
+  }
+}
+function openWitness(id, day){
+  const w0 = id ? S.D.witness.get(id) : null;
+  const rd = [...S.D.areas.values()].filter(a => a.parent).map(a => a.name);
+  if (!canEdit()){ if (w0) modal({ title: t("witness"), icon:"eye", cls:"sm", body: h("p", { text: `${fmtYMD(w0.date)} ${w0.time || ""} ${w0.place || ""} ${w0.text || ""}` }) }); return; }
+  const d = w0 ? { ...w0 } : { date: day, time:"", place:"", text:"", kind:"" };
+  const close = modal({ title: w0 ? t("editWitness") : t("addWitness"), icon:"eye", cls:"sm", body: h("form", { class:"form", onsubmit: e => { e.preventDefault(); save(); } },
+    h("div", { class:"f-row" }, field(t("dateL"), h("input", { type:"date", value: d.date, onchange: e => d.date = e.target.value })), field(t("time"), h("input", { type:"time", value: d.time || "", onchange: e => d.time = e.target.value }))),
+    field(t("place"), h("input", { value: d.place || "", list:"dl-wp", placeholder:"P4 / A2 …", oninput: e => d.place = e.target.value })),
+    h("datalist", { id:"dl-wp" }, [...new Set([...rd, ...list("witness").map(x => x.place)].filter(Boolean))].map(n => h("option", { value:n }))),
+    field(t("witnessText"), h("input", { value: d.text || "", autofocus:true, list:"dl-wt", oninput: e => d.text = e.target.value })),
+    h("datalist", { id:"dl-wt" }, [...new Set(["配筋検査","コンクリート打設確認","型枠検査","足場解体前検査","工場検査","材料検収","無収縮打設確認", ...list("witness").map(x => x.text)].filter(Boolean))].map(n => h("option", { value:n }))),
+    field(t("witnessKind"), sel(d.kind || "", [{ value:"", label:t("wk_std") }, { value:"remote", label:t("wk_remote") }, { value:"nexco", label:t("wk_nexco") }], e => d.kind = e.target.value)), h("button", { type:"submit", hidden:true })),
+    foot: [w0 ? h("button", { class:"btn ghost danger-t", onclick: async () => { close(); S.D.witness.delete(id); render(); try { await delDoc(COL.witness, id); } catch {} } }, icon("trash"), t("delete")) : null,
+      h("div", { class:"tb-space" }), h("button", { class:"btn ghost", onclick: () => close() }, t("cancel")), h("button", { class:"btn primary", onclick: () => save() }, t("save"))] });
+  async function save(){
+    if (!isValidDate(d.date)) return toast(t("badRange"), true);
+    if (!(d.text || "").trim() && !(d.place || "").trim()) return toast(t("needName"), true);
+    const nid = id || rid(); const out = { ...d, text: (d.text || "").trim(), place: (d.place || "").trim() }; delete out.id;
+    S.D.witness.set(nid, { ...out, id: nid }); close(); render();
+    try { await saveDoc(COL.witness, nid, out, !id); } catch {}
   }
 }
 const HAZ = ["墜落・転落災害","墜落・転落災害の防止","公衆災害","公衆災害の防止","重機災害","建設機械災害","はさまれ・巻き込まれ災害","倒壊・崩壊災害"];
@@ -2878,7 +2924,7 @@ function openExport(){
   const o = { fmt:"pdf", view:S.view, month:S.month, weekStart:S.weekStart, weekSpan:S.weekSpan, paper:"a3", filter: fltActive() > 0, sec: { ...sections() }, notes:true, stickies: S.showNotes && S.D.notes.size > 0, list: false };
   const checks = h("div", { class:"checks col" });
   const drawChecks = () => { checks.innerHTML = "";
-    checks.append(...[["goals","sec_goals"],["near","sec_near"],["events","sec_events"],["duty","sec_duty"]].filter(([k]) => k !== "goals" || o.view === "month").map(([k, lab]) => h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.sec[k], onchange: e => o.sec[k] = e.target.checked }), h("span", { text: t(lab) }))),
+    checks.append(...[["goals","sec_goals"],["near","sec_near"],["events","sec_events"],["witness","sec_witness"],["duty","sec_duty"]].filter(([k]) => k !== "goals" || o.view === "month").map(([k, lab]) => h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.sec[k], onchange: e => o.sec[k] = e.target.checked }), h("span", { text: t(lab) }))),
       h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.list, onchange: e => o.list = e.target.checked }), h("span", { text: t(o.fmt === "pdf" ? "incListPdf" : "incList") })),
       h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.stickies, disabled: !S.D.notes.size || null, onchange: e => o.stickies = e.target.checked }), h("span", { text: t("incNotes") + (S.D.notes.size ? ` (${S.D.notes.size})` : "") })),
       h("label", { class:"chk" }, h("input", { type:"checkbox", checked: o.filter, onchange: e => o.filter = e.target.checked }), h("span", { text: t("applyFilter") + (fltActive() ? ` (${fltActive()})` : "") }))); };
@@ -3054,6 +3100,15 @@ async function exportXlsx(o){
       const c0 = C0 + idx.get(s), c1 = C0 + idx.get(e);
       shapes.push({ kind:"text", row: r, c0, c1, text: ev.name, color: ev.color || "#D7262B", vert: c1 === c0 && o.view !== "week", rowH: ws.getRow(r).height });
     }
+    r++;
+  }
+  if (o.sec.witness){
+    const by = new Map(); for (const w of witnessIn(d0, d1)){ if (!by.has(w.date)) by.set(w.date, []); by.get(w.date).push(w); }
+    const most = Math.max(1, ...[...by.values()].map(a => a.length)); secLabel(r, r, t("witness"), { size:12, bold:true }); ws.getRow(r).height = Math.max(40, most * (o.view === "week" ? 34 : 46));
+    days.forEach((d, i) => { const c = cell(r, C0 + i); if (dayInfo(d).off) c.fill = { type:"pattern", pattern:"solid", fgColor:{ argb:OFF } }; addB(c, "left", hair);
+      const arr = by.get(d); if (!arr) return;
+      c.value = { richText: arr.flatMap((w, k) => [{ text: (k ? "\n" : "") + (w.time || "") + (w.place ? " " + w.place : "") + (w.text ? "\n" + w.text : ""), font: { size:7, bold:false, color:{ argb: w.kind === "nexco" ? "FFD7262B" : w.kind === "remote" ? "FF1F6FD1" : "FF000000" } } }]) };
+      c.alignment = { horizontal:"left", vertical:"top", wrapText:true }; });
     r++;
   }
   if (o.sec.duty){
@@ -3238,7 +3293,10 @@ function sheetLayout(o, paper){
   const TOP = M, titleH = 11, goalsH = (o.sec.goals && o.view === "month") ? 6 : 0, headH = 13;
   const nearH = o.sec.near ? 5 : 0, evH = o.sec.events ? (o.view === "week" ? 12 : 17) : 0, dutyRH = 3.9, dutyH = o.sec.duty ? dutyRH * 8 : 0;
   const bodyTop = TOP + titleH + goalsH + headH;
-  const bottomH = nearH + evH + dutyH;
+  const wc = document.createElement("canvas").getContext("2d"), WFS = o.view === "week" ? 2.2 : 1.9, WLH = WFS * 1.18;
+  const witBy = new Map(); if (o.sec.witness) for (const w of witnessIn(d0, d1)){ const L = wrapText(wc, [w.time, w.place, w.text].filter(Boolean).join(" "), dw - 1.4, WFS); if (!witBy.has(w.date)) witBy.set(w.date, []); witBy.get(w.date).push({ w, L }); }
+  const witH = o.sec.witness ? Math.max(9, 2 + Math.max(0, ...[...witBy.values()].map(a => a.reduce((s, x) => s + x.L.length * WLH + .9, 0)))) : 0;
+  const bottomH = nearH + evH + witH + dutyH;
   const marks = marksIn(days, rows.map(r => r.area.id));
   const markH = pdfMarkLegend(document.createElement("canvas").getContext("2d"), marks, X0, XE, GW + AW);
   const totalLanes = rows.reduce((s, r) => s + r.lanes, 0) || 1;
@@ -3247,7 +3305,7 @@ function sheetLayout(o, paper){
   const need = bodyTop + markH + totalLanes * MINLANE + rows.length * 1.2 + bottomH + M;
   const avail = paper.h - M - bodyTop - markH - bottomH - rows.length * 1.2;
   const laneH = clamp(avail / totalLanes, MINLANE, o.view === "week" ? 10 : 8.4);
-  return { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, dutyRH, dutyH, bottomH, marks, markH, laneH, need };
+  return { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, witH, witBy, WFS, WLH, dutyRH, dutyH, bottomH, marks, markH, laneH, need };
 }
 function drawSheet(o, paper, logo){
   let s = 1, L = sheetLayout(o, paper), page = paper;
@@ -3258,7 +3316,7 @@ function drawSheet(o, paper, logo){
   }
   // keep the bitmap within what browsers can allocate (about 16 megapixels)
   page = { ...page, k: Math.min(paper.k, Math.sqrt(15.5e6 / (page.w * page.h))) };
-  const { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, dutyRH, dutyH, bottomH, marks, markH, laneH } = L;
+  const { days, n, d0, d1, idx, M, GW, AW, RW, X0, XA, XD, XR, XE, dw, rows, TOP, titleH, goalsH, headH, nearH, evH, witH, witBy, WFS, WLH, dutyRH, dutyH, bottomH, marks, markH, laneH } = L;
   paper = page;
   const pr = S.D.project || {};
     const { cv, c } = mkCanvas(paper);
@@ -3359,6 +3417,13 @@ function drawSheet(o, paper, logo){
           else { pRect(c, x + .4, y + 1, w - .8, 4.4, rgba(ev.color || "#1c2430", .1), ev.color || "#1c2430", .2); pText(c, ev.name, x + w / 2, y + 4.2, 2.5, { align:"center", bold:true, color: ev.color || "#000", max: w - 1 }); }
         }
         y += evH;
+      }
+      if (o.sec.witness){
+        pLine(c, X0, y, XE, y, .35, "#000");
+        const wl = wrapText(c, t("witness"), GW + AW - 2, 3.4); wl.forEach((ln, k) => pText(c, ln, X0 + (GW + AW) / 2, y + witH / 2 + 1.2 + (k - (wl.length - 1) / 2) * 4, 3.4, { align:"center", bold:true }));
+        days.forEach((d, i) => { if (dayInfo(d).off) pRect(c, XD + i * dw, y, dw, witH, "#ececec"); });
+        witBy.forEach((arr, d) => { let yy = y + 1.2; const x = XD + idx.get(d) * dw + .7; for (const { w, L } of arr){ L.forEach((ln, k) => { pText(c, ln, x, yy + WFS * .9 + k * WLH, WFS, { color: WIT_COL[w.kind || ""] || "#000", bold: k === 0 }); }); yy += L.length * WLH + .9; } });
+        y += witH;
       }
       if (o.sec.duty){
         pLine(c, X0, y, XE, y, .35, "#000");
@@ -3494,7 +3559,7 @@ async function boot(){
   else store = localStore();
   if (store.mode === "local") S.sync = "local";
   if ("serviceWorker" in navigator && !window.claude && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
-  const need = ["areas","vendors","trades","tasks","events","duty","months","config","notes","marks"];
+  const need = ["areas","vendors","trades","tasks","events","duty","months","config","notes","marks","witness"];
   const got = new Set();
   const timer = setTimeout(() => { if (!S.loaded){ setSync("offline"); render(); } }, 12000);
   const mark = (k, meta) => {
@@ -3504,7 +3569,7 @@ async function boot(){
     rerender(); refreshSettings();
   };
   const onErr = e => { console.error(e); if (!S.loaded) S.loadErr = e; setSync("offline"); if (S.loaded) toast(t("s_offline") + (e?.code ? ` (${e.code})` : ""), true); render(); };
-  for (const k of ["areas","vendors","trades","tasks","events","duty","notes","marks"]){
+  for (const k of ["areas","vendors","trades","tasks","events","duty","notes","marks","witness"]){
     store.watchCol(COL[k], (rows, meta) => { mirrorCol(COL[k], rows); S.D[k] = new Map(rows.map(r => [r.id, { ...r.data, id: r.id }])); mark(k, meta); }, onErr);
   }
   store.watchCol(COL.months, (rows, meta) => { mirrorCol(COL.months, rows); S.D.months = new Map(rows.map(r => [r.id, r.data])); mark("months", meta); }, onErr);

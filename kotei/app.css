@@ -865,3 +865,12 @@ body.phone .guide-btn span{ display:none; }
 body.phone .guide-btn{ padding:6px 8px; }
 body.phone .guide-tip{ position:fixed; top:64px; left:auto; right:10px; transform:none; width:min(300px, calc(100vw - 20px)); }
 body.phone .guide-tip::before{ display:none; }
+
+/* 立会一覧 */
+.sec.witness .sec-lab .big{ font-size:19px; letter-spacing:.14em; }
+.wit-off{ position:absolute; top:0; bottom:0; background:color-mix(in srgb,var(--ink) 6%,transparent); pointer-events:none; }
+.wit{ position:absolute; z-index:2; display:block; text-align:left; padding:2px 4px; border:1px solid color-mix(in srgb,var(--wc) 40%,var(--line2)); border-left:3px solid var(--wc); border-radius:4px; background:var(--panel); color:var(--wc); overflow:hidden; cursor:pointer; font-size:11px; line-height:1.25; }
+.wit b{ display:block; font-size:11.5px; }
+.wit span{ display:block; white-space:pre-line; color:var(--wc); overflow:hidden; word-break:break-all; }
+.wit.nar{ padding:1px 2px; font-size:10px; } .wit.nar b{ font-size:10px; }
+.wit:hover{ box-shadow:var(--sh1); }
